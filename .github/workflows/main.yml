@@ -197,9 +197,10 @@ jobs:
 
     # Test builds: the Winlink window's programs (dialog_winlink.c), built
     # for the radio after the system, with its compiler and libraries, then
-    # put in the image: xara (VARA HF modem; HF, PulseAudio, the registered
-    # speeds for VARA licence holders) and Pat (Winlink client).
-    - name: Winlink programs (xara, Pat)
+    # put in the image: three modems - xara (VARA HF; HF, PulseAudio, the
+    # registered speeds for VARA licence holders), Mercury and ardopcf
+    # (ARDOP) - and Pat (Winlink client). Each pinned to a commit.
+    - name: Winlink programs (xara, Mercury, ardopcf, Pat)
       run: |
         set -euo pipefail
         BR=$GITHUB_WORKSPACE/AetherX6100Buildroot/build
@@ -208,9 +209,16 @@ jobs:
         echo "compiler $CC, sysroot $SYSROOT"
 
         fail() { echo "::error title=Winlink programs::$1"; exit 1; }
+        # Source at one commit, and nothing else: dir url commit
+        fetch_commit() {
+          git init -q "$1" && git -C "$1" fetch -q --depth 1 "$2" "$3" && git -C "$1" checkout -q FETCH_HEAD \
+            && test "$(git -C "$1" rev-parse HEAD)" = "$3"
+        }
 
-        # xara, pinned to its release
-        git clone -q --depth 1 --branch v0.1.1 https://github.com/x0rro/xara "$RUNNER_TEMP/xara"
+        # xara 0.1.0. Its author withdrew it on 2026-11-08, and the v0.1.1
+        # tag went with it; 0.1.0 (MIT licence) survives in a fork.
+        fetch_commit "$RUNNER_TEMP/xara" https://github.com/9M2PJU/xara 549bf6a5463820afeb554c5b20ec712496335df4 \
+          || fail "xara's source could not be fetched"
         rustup update stable --no-self-update >/dev/null
         rustup target add armv7-unknown-linux-gnueabihf
         export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=$CC
@@ -236,9 +244,47 @@ jobs:
         (cd "$RUNNER_TEMP/pat" && CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
           go build -trimpath -ldflags "-s -w" -o "$BR/target/usr/bin/pat" .) || fail "Pat did not build"
 
-        file "$BR/target/usr/bin/xara" "$BR/target/usr/bin/pat"
-        file "$BR/target/usr/bin/xara" | grep -q "ARM" || fail "xara is not an ARM program"
-        file "$BR/target/usr/bin/pat" | grep -q "ARM" || fail "Pat is not an ARM program"
+        # The two open modems listen on the radio only: the window's tap
+        # (winlink_tap.c) is what the network may reach, when allowed.
+        loopback_only() { # file
+          sed -i -E 's/(sin_addr\.s_addr = )INADDR_ANY;/\1htonl(INADDR_LOOPBACK);/' "$1"
+          test "$(grep -c 'htonl(INADDR_LOOPBACK);' "$1")" = 2 && ! grep -q 'INADDR_ANY;' "$1"
+        }
+        ARM_CFLAGS="-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard"
+
+        # ardopcf (ARDOP); its helper txt2c runs on the build machine
+        fetch_commit "$RUNNER_TEMP/ardop" https://github.com/pflarue/ardop e27af046c04f973ed8958a219844f655ead6c419 \
+          || fail "ardopcf's source could not be fetched"
+        loopback_only "$RUNNER_TEMP/ardop/src/common/TCPHostInterface.c" \
+          || fail "ardopcf: its host port could not be kept to the radio"
+        make -C "$RUNNER_TEMP/ardop" -j"$(nproc)" CC="$CC" CC_NATIVE=gcc CFLAGS="-O2 -MMD $ARM_CFLAGS" >/dev/null \
+          || fail "ardopcf did not build"
+        install -m 755 "$RUNNER_TEMP/ardop/ardopcf" "$BR/target/usr/bin/ardopcf"
+
+        # Mercury 1.9.27: PulseAudio; no Hamlib (Pat keys the radio when
+        # Mercury asks), no TLS for its GUI, no encryption
+        fetch_commit "$RUNNER_TEMP/mercury" https://github.com/Rhizomatica/mercury 2433fa0d2141af4671b5b0d0391566667720c1c5 \
+          || fail "Mercury's source could not be fetched"
+        loopback_only "$RUNNER_TEMP/mercury/data_interfaces/tcp_interfaces.c" \
+          || fail "Mercury: its host ports could not be kept to the radio"
+        (cd "$RUNNER_TEMP/mercury" && PATH="$BR/host/bin:$PATH" CFLAGS="$ARM_CFLAGS" \
+          make -j"$(nproc)" CC="$CC" AR="${CC%gcc}ar" HAVE_HAMLIB=0 WS_TLS=0 ARQ_CRYPTO=0 >/dev/null 2>&1) \
+          || fail "Mercury did not build"
+        install -m 755 "$RUNNER_TEMP/mercury/mercury" "$BR/target/usr/bin/mercury"
+
+        # ardopcf reaches the radio's sound through ALSA's PulseAudio device
+        test -e "$BR/target/usr/lib/alsa-lib/libasound_module_pcm_pulse.so" \
+          || fail "ALSA's PulseAudio plugin is not in the image: ardopcf would have no sound"
+        if ! grep -rqs "^pcm\.pulse" "$BR/target/usr/share/alsa" "$BR/target/etc/alsa" "$BR/target/etc/asound.conf"; then
+          mkdir -p "$BR/target/usr/share/alsa/alsa.conf.d"
+          printf 'pcm.pulse {\n    type pulse\n}\nctl.pulse {\n    type pulse\n}\n' \
+            > "$BR/target/usr/share/alsa/alsa.conf.d/50-pulseaudio.conf"
+        fi
+
+        for b in xara mercury ardopcf pat; do
+          file "$BR/target/usr/bin/$b"
+          file "$BR/target/usr/bin/$b" | grep -q "ARM" || fail "$b is not an ARM program"
+        done
 
         # The image again, with them in it
         cd "$BR" && make 2>&1 | tail -n 20
