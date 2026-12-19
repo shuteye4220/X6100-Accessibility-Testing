@@ -54,7 +54,9 @@ command -v unshare >/dev/null || { echo "x6100-sim: needs unshare (util-linux)" 
 
 if [ "$RESET" = 1 ] && [ -f "$DATA/.x6100-sim" ]; then
     echo "x6100-sim: resetting settings in $DATA"
-    rm -f "$DATA/params.db"
+    # The write-ahead log too: applied to a fresh database it would bring
+    # the old settings back, or worse.
+    rm -f "$DATA/params.db" "$DATA/params.db-wal" "$DATA/params.db-shm"
 fi
 
 mkdir -p "$DATA"
