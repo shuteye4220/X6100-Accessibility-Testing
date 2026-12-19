@@ -148,6 +148,12 @@ static bool run_script(const char *path, const char *arg)
     char cmd[320];
     int  rc;
 
+#ifdef X6100_SIM
+    /* Desktop simulator: these are the radio's own scripts; never run
+     * anything in their place on a PC. */
+    ctl_log("not in the simulator: %s %s", path, arg);
+    return false;
+#endif
     ctl_log("run %s", path);
     snprintf(cmd, sizeof(cmd), "%s '%s' %d >>" CTL_LOG " 2>&1", path, arg, BT_CHANNEL);
     rc = system(cmd);

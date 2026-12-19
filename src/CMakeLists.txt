@@ -75,6 +75,10 @@ ft8
 cw_decoder
 )
 
+if(X6100_SIM)
+    target_link_libraries(${PROJECT_NAME} PRIVATE x6100_sim)
+endif()
+
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_options(${PROJECT_NAME} PRIVATE -g -fno-omit-frame-pointer -fasynchronous-unwind-tables)
     target_link_options(${PROJECT_NAME} PRIVATE -g -rdynamic)

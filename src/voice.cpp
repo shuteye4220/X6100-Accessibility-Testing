@@ -153,6 +153,13 @@ static void * say_thread(void *arg) {
     }
     strcpy(prev, buf);
 
+#ifdef X6100_SIM
+    /* Desktop simulator: a transcript of what is spoken, for the log (and
+     * for captions or a braille display reading the terminal). */
+    printf("x6100-sim speech: %s\n", ptr);
+    fflush(stdout);
+#endif
+
     /* Bluetooth listening: speak into the headphones, the radio's
      * speaker is silent. */
     char bt_sink[96];

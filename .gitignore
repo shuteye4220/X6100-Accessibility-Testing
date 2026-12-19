@@ -56,3 +56,7 @@ images/*.png
 _build/
 build/
 build_test/
+
+# Desktop simulator
+/sim/.deps/
+/build-sim/

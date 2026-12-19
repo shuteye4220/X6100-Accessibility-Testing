@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+#
+# X6100 desktop simulator launcher.
+#
+# Runs the simulator build of the GUI in a small sandbox (user and mount
+# namespaces, no root needed) so that what it does to the radio is done
+# to the simulator's own files, not the PC:
+#
+#   /mnt         the radio's SD card DATA partition: settings, logs,
+#                recordings, QSO log. Here a folder of your own,
+#                ~/.local/share/x6100-sim/sd (or $X6100_SIM_DATA).
+#   /dev/shm     private: the GUI's images are copied there, as on the radio.
+#   /run/dbus    hidden: the GUI's Wi-Fi and Bluetooth code would otherwise
+#                talk to this PC's NetworkManager and BlueZ.
+#   network      none by default (only the sandbox's own loopback).
+#
+# Options:
+#   --scale N    window 1 to 4 times the radio's 800 x 480 (or X6100_SIM_SCALE)
+#   --network    share this PC's network: the GUI then listens on UDP ports
+#                50001-50003 for network CAT (wfview etc.) and sends FT8
+#                decodes over UDP, as the radio does on your LAN
+#   --reset      start again from the default settings
+#   --build DIR  the simulator build folder (default: build-sim)
+
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/.." && pwd)"
+BUILD="$REPO/build-sim"
+DATA="${X6100_SIM_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/x6100-sim/sd}"
+RESET=0
+NET_NS="--net"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --scale) export X6100_SIM_SCALE="${2:?--scale needs a number}"; shift 2 ;;
+        --reset) RESET=1; shift ;;
+        --network) NET_NS=""; shift ;;
+        --build) BUILD="$(cd "${2:?--build needs a folder}" && pwd)"; shift 2 ;;
+        -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
+        *) echo "x6100-sim: unknown option $1 (try --help)" >&2; exit 2 ;;
+    esac
+done
+
+GUI="$BUILD/src/x6100_gui"
+if [ ! -x "$GUI" ]; then
+    echo "x6100-sim: $GUI isn't built yet; see SIMULATOR.md" >&2
+    exit 1
+fi
+
+command -v unshare >/dev/null || { echo "x6100-sim: needs unshare (util-linux)" >&2; exit 1; }
+
+# --- The simulated SD card -------------------------------------------
+
+if [ "$RESET" = 1 ] && [ -f "$DATA/.x6100-sim" ]; then
+    echo "x6100-sim: resetting settings in $DATA"
+    rm -f "$DATA/params.db"
+fi
+
+mkdir -p "$DATA"
+chmod 700 "$DATA"
+touch "$DATA/.x6100-sim"
+mkdir -p "$DATA/app_logs" "$DATA/rec" "$DATA/msg"
+
+if [ ! -f "$DATA/params.db" ]; then
+    cp "$BUILD/params.db" "$DATA/params.db"
+    # Speech on from the start (Settings > Voice: Always); the radio's
+    # default only speaks with the screen off.
+    if command -v sqlite3 >/dev/null; then
+        sqlite3 "$DATA/params.db" "INSERT INTO params(name, val) VALUES ('voice_mode', 2);"
+    fi
+fi
+if [ ! -f "$DATA/cty.dat" ] && [ -f "$REPO/third-party/cty/cty.dat" ]; then
+    cp "$REPO/third-party/cty/cty.dat" "$DATA/cty.dat"
+fi
+
+# Under WSL2, WSLg's display and sound sockets live in /mnt/wslg; keep them
+# reachable at the same path inside the private /mnt.
+WSLG=""
+if [ -d /mnt/wslg ]; then
+    WSLG=/mnt/wslg
+    mkdir -p "$DATA/wslg"
+fi
+
+# Private scratch space for the input devices; removed afterwards.
+RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/x6100-sim-run.XXXXXX")"
+trap 'rm -rf "$RUN_DIR"' EXIT
+
+LOG="$DATA/app_logs/x6100_sim_$(date +%Y-%m-%d_%H-%M-%S).txt"
+echo "x6100-sim: data in $DATA, log in $LOG"
+
+export X6100_SIM_REPO="$REPO" X6100_SIM_DATA_DIR="$DATA" X6100_SIM_GUI="$GUI" \
+       X6100_SIM_WSLG="$WSLG" X6100_SIM_RUN="$RUN_DIR"
+
+# --- Into the sandbox ------------------------------------------------
+
+set +e
+unshare --user --map-root-user --mount $NET_NS --pid --fork --kill-child -- bash -c '
+    set -e
+    mount --make-rprivate /
+
+    # With its own network: bring its loopback up, if ip is there.
+    if command -v ip >/dev/null 2>&1; then
+        ip link set lo up 2>/dev/null || true
+    fi
+
+    if [ -n "$X6100_SIM_WSLG" ]; then
+        mount --rbind "$X6100_SIM_WSLG" "$X6100_SIM_DATA_DIR/wslg"
+    fi
+    mount --rbind "$X6100_SIM_DATA_DIR" /mnt
+
+    mount -t tmpfs -o mode=1777,size=64m tmpfs /dev/shm
+    cp -R "$X6100_SIM_REPO/images" /dev/shm/
+
+    if [ -d /run/dbus ]; then
+        mount -t tmpfs -o size=1m tmpfs /run/dbus
+    fi
+    unset DBUS_SYSTEM_BUS_ADDRESS
+
+    export X6100_SIM_SANDBOX=1 TMPDIR="$X6100_SIM_RUN"
+    exec "$X6100_SIM_GUI"
+' > >(tee "$LOG") 2>&1 &
+SANDBOX_PID=$!
+
+# Closing the launcher closes the GUI properly: SIGTERM to the GUI itself,
+# which then saves its settings and exits. (Signalling unshare instead
+# would end it at once, and --kill-child would then kill the GUI before
+# it could save.) The GUI is the sandbox's descendant running $GUI.
+is_descendant() {
+    local p="$1" ppid
+    while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+        [ "$p" = "$SANDBOX_PID" ] && return 0
+        ppid="$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)" || return 1
+        p="$ppid"
+    done
+    return 1
+}
+stop_gui() {
+    local pid
+    for pid in $(pgrep -x -f "$GUI"); do
+        is_descendant "$pid" && kill -TERM "$pid" 2>/dev/null
+    done
+}
+trap stop_gui INT TERM HUP
+
+wait "$SANDBOX_PID"
+rc=$?
+# A signal interrupts wait: wait again for the GUI to finish closing.
+while kill -0 "$SANDBOX_PID" 2>/dev/null; do
+    wait "$SANDBOX_PID"
+    rc=$?
+done
+trap - INT TERM HUP
+set -e
+
+if [ "$rc" -ne 0 ] && grep -q "unshare: unshare failed\|Operation not permitted" "$LOG" 2>/dev/null; then
+    cat >&2 <<'EOF'
+
+x6100-sim: couldn't make the sandbox. This system doesn't allow ordinary
+users to create user namespaces. On Ubuntu 23.10 and later (not WSL), that's
+AppArmor's restriction; see "Sandbox" in SIMULATOR.md.
+EOF
+fi
+exit "$rc"

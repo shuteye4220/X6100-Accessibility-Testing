@@ -6,6 +6,10 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 project(x6100_gui)
 
+# Desktop simulator: runs the GUI in a window on an x86 Linux PC (or WSL2)
+# with a stand-in for the radio's BASE board. See SIMULATOR.md.
+option(X6100_SIM "Build the desktop simulator instead of the radio firmware" OFF)
+
 include_directories(.)
 include_directories(third-party/rapidxml)
 include_directories(third-party/utf8)
@@ -32,6 +36,17 @@ if(ENABLE_TESTING)
         )
         FetchContent_MakeAvailable(aether_x6100_control)
 
+elseif(X6100_SIM)
+        add_compile_definitions(LV_DRAW_NEON=0 X6100_SIM=1)
+
+        # RHVoice and ft8_lib, built by sim/deps.sh (the radio's versions).
+        set(X6100_SIM_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/sim/.deps" CACHE PATH
+            "Prefix holding RHVoice and ft8_lib for the simulator")
+        include_directories(${X6100_SIM_DEPS}/include ${X6100_SIM_DEPS}/include/RHVoice)
+        link_directories(${X6100_SIM_DEPS}/lib)
+        set(CMAKE_BUILD_RPATH ${X6100_SIM_DEPS}/lib)
+
+        find_package(Threads REQUIRED)
 else()
         add_compile_options(-mtune=cortex-a7 -mcpu=cortex-a7 -mfloat-abi=hard -mfpu=neon-vfpv4)
 endif()
@@ -42,6 +57,9 @@ if(ENABLE_TESTING)
         enable_testing()
         add_subdirectory(tests)
 else()
+        if(X6100_SIM)
+                add_subdirectory(sim)
+        endif()
         add_subdirectory(src)
         add_subdirectory(lv_drivers)
         add_subdirectory(sql)

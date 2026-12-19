@@ -36,11 +36,22 @@ struct audio_player_s {
     int is_paused;
 };
 
+#ifdef X6100_SIM
+/* Desktop simulator: the PC's default output. */
+static char      *default_play_device = NULL;
+#else
 static char      *default_play_device = "alsa_output.platform-sound.stereo-fallback";
+#endif
 static audio_player_t default_player;
 
 static pa_stream            *capture_stm;
+#ifdef X6100_SIM
+/* Desktop simulator: there is no receiver audio to capture, and the PC's
+ * microphone is not it. No such source, so capture just stays idle. */
+static char                 *capture_device = "x6100-sim-no-receiver-audio";
+#else
 static char                 *capture_device = "alsa_input.platform-sound.stereo-fallback";
+#endif
 
 static pa_stream            *monitor_stm = NULL;
 
@@ -77,6 +88,15 @@ void audio_init() {
     pa_threaded_mainloop_unlock(mloop);
 
     while (PA_CONTEXT_READY != pa_context_get_state(ctx))  {
+#ifdef X6100_SIM
+        /* On the radio the sound server is always there; on a PC it may
+         * not be, and this would otherwise wait for it forever. */
+        if (!PA_CONTEXT_IS_GOOD(pa_context_get_state(ctx))) {
+            fprintf(stderr, "x6100-sim: can't reach a sound server (PulseAudio or PipeWire): %s\n",
+                    pa_strerror(pa_context_errno(ctx)));
+            exit(1);
+        }
+#endif
         pa_threaded_mainloop_wait(mloop);
     }
 
@@ -125,6 +145,12 @@ void audio_init() {
 }
 
 void audio_mixer_setup(x6100_base_ver_t base_ver) {
+#ifdef X6100_SIM
+    /* These are the radio's codec controls; on a PC they would turn the
+     * PC's own sound card up to full. */
+    (void)base_ver;
+    return;
+#endif
     int res;
     // overall level
     res = system("amixer sset 'Headphone',0 63,63"); // max output level
@@ -396,6 +422,9 @@ void audio_set_play_mode(audio_play_mode_t mode) {
 }
 
 float audio_set_play_vol(float db) {
+#ifdef X6100_SIM
+    return db;  /* the radio's codec control: leave the PC's mixer alone */
+#endif
     snd_mixer_t *handle;
     snd_mixer_selem_id_t *sid;
     const char *card = "default";
@@ -411,6 +440,11 @@ float audio_set_play_vol(float db) {
     snd_mixer_selem_id_set_name(sid, selem_name);
     snd_mixer_elem_t* elem = snd_mixer_find_selem(handle, sid);
 
+    if (!elem) {
+        /* No such control (not the radio's codec): nothing to set. */
+        snd_mixer_close(handle);
+        return db;
+    }
     snd_mixer_selem_set_playback_dB_all(elem, (long)(db * 100.0f), 0);
     long db_long;
     snd_mixer_selem_get_playback_dB(elem, SND_MIXER_SCHN_MONO, &db_long);
@@ -419,6 +453,9 @@ float audio_set_play_vol(float db) {
 }
 
 float audio_set_rec_vol(float db) {
+#ifdef X6100_SIM
+    return db;
+#endif
     snd_mixer_t *handle;
     snd_mixer_selem_id_t *sid;
     const char *card = "default";
@@ -434,6 +471,10 @@ float audio_set_rec_vol(float db) {
     snd_mixer_selem_id_set_name(sid, selem_name);
     snd_mixer_elem_t* elem = snd_mixer_find_selem(handle, sid);
 
+    if (!elem) {
+        snd_mixer_close(handle);
+        return db;
+    }
     snd_mixer_selem_set_capture_dB_all(elem, (long)(db * 100.0f), 0);
     long db_long;
     snd_mixer_selem_get_capture_dB(elem, SND_MIXER_SCHN_MONO, &db_long);

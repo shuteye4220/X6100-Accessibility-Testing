@@ -263,7 +263,13 @@ void cat_init(const app_ports_t *ports) {
     /* UART */
     x6100_gpio_set(x6100_pin_usb, 1); /* USB -> CAT */
 
+#ifdef X6100_SIM
+    /* Desktop simulator: /dev/ttyS2 is the radio's USB CAT port, but on a
+     * PC it is a real serial port. CAT over the network still works. */
+    fd_wire = -1;
+#else
     fd_wire = open("/dev/ttyS2", O_RDWR | O_NONBLOCK | O_NOCTTY);
+#endif
 
     fd_bt = -1;
 

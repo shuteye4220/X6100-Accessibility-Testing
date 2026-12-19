@@ -27,6 +27,14 @@
 #include <libudev.h>
 #endif
 
+#ifdef X6100_SIM
+/* Desktop simulator: the PC's keyboard, through the window, is the USB
+ * keyboard; never the PC's own input devices or Bluetooth keyboards. */
+#include "sim/sim_platform.h"
+#define KBD_GLOB    sim_dev_path(SIM_DEV_KBD)
+#define KBD_BT_GLOB "/nonexistent/x6100-sim/no-bt-keyboard"
+#endif
+
 #ifndef KBD_GLOB
 #define KBD_GLOB "/dev/input/by-path/*-kbd" /* tests point it elsewhere */
 #endif

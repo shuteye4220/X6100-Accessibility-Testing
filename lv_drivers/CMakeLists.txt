@@ -7,6 +7,12 @@ option(BUILD_SHARED_LIBS "Build shared as library (as opposed to static)" OFF)
 
 file(GLOB_RECURSE SOURCES ./*.c)
 
+# The simulator provides the display itself (sim/sim_platform.c); these
+# two drive the radio's panel and use ARM NEON.
+if(X6100_SIM)
+  list(FILTER SOURCES EXCLUDE REGEX ".*/display/(drm|fbdev)\\.c$")
+endif()
+
 if (BUILD_SHARED_LIBS)
   add_library(lv_drivers SHARED ${SOURCES})
 else()

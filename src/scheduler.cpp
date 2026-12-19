@@ -8,6 +8,7 @@
 
 #include "scheduler.h"
 
+#include <cstdlib>
 #include <queue>
 #include <mutex>
 #include <thread>

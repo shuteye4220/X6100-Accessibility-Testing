@@ -13,6 +13,9 @@
 #include "lvgl/lvgl.h"
 #include "lv_drivers/display/fbdev.h"
 #include "lv_drivers/display/drm.h"
+#ifdef X6100_SIM
+#include "sim/sim_platform.h"
+#endif
 
 #include "globals.h"
 #include "cfg/cfg_api.h"
@@ -74,6 +77,14 @@ int main(void) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
+#ifdef X6100_SIM
+    /* Desktop simulator: window, keyboard and the stand-in input devices.
+     * drm_init() and drm_flip() below are the simulator's (sim/). */
+    if (!sim_platform_init()) {
+        return 1;
+    }
+#endif
+
     bool drm = true;
     lv_init();
     scheduler_init();
@@ -131,6 +142,15 @@ int main(void) {
 
     keyboard_init();
 
+#ifdef X6100_SIM
+    keypad_init(sim_dev_path(SIM_DEV_KEYPAD));
+    keypad_init(sim_dev_path(SIM_DEV_KEYPAD2));
+
+    rotary_main_init(sim_dev_path(SIM_DEV_KNOB_MAIN));
+
+    vol = rotary_init(sim_dev_path(SIM_DEV_KNOB_VOL));
+    mfk = encoder_init(sim_dev_path(SIM_DEV_KNOB_MFK));
+#else
     keypad_init("/dev/input/event0");
     keypad_init("/dev/input/event4");
 
@@ -138,6 +158,7 @@ int main(void) {
 
     vol = rotary_init("/dev/input/event2");
     mfk = encoder_init("/dev/input/event3");
+#endif
 
     vol->left[VOL_STATE_EDIT] = KEY_VOL_LEFT_EDIT;
     vol->right[VOL_STATE_EDIT] = KEY_VOL_RIGHT_EDIT;
@@ -215,6 +236,9 @@ int main(void) {
     observer_delayed_shutdown();
     cfg_api_flush_all();
     cfg_db_shutdown();
+#ifdef X6100_SIM
+    sim_platform_shutdown();
+#endif
     return 0;
 }
 
