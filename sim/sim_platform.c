@@ -16,6 +16,7 @@
 #define _GNU_SOURCE
 
 #include "sim_platform.h"
+#include "sim_audio.h"
 #include "lv_drivers/display/drm.h"
 #include "lv_drivers/display/fbdev.h"
 
@@ -602,12 +603,16 @@ bool sim_platform_init(void) {
     }
     SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE);
 
+    /* Before the radio thread starts: the BASE's audio has somewhere to go. */
+    sim_audio_start();
+
     printf("x6100-sim: input devices in %s\n", dev_dir);
     printf("x6100-sim: %s\n", help_text);
     return true;
 }
 
 void sim_platform_shutdown(void) {
+    sim_audio_stop();
     if (texture)  SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window)   SDL_DestroyWindow(window);

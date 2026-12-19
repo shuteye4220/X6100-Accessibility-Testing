@@ -15,15 +15,27 @@ for:
   firmware's own DSP working on that. PTT, the ATU (it tunes in 1.5 s and
   reports the SWR) and SWR scans behave plausibly, on a simulated antenna
   resonant mid-band.
+- **Receiver audio**: the simulated BASE also demodulates those signals
+  for the mode, filter and RF gain you set, with an AGC, and plays them at
+  the VOL setting through your PC's sound (`sim/sim_audio.c`). The GUI
+  gets the same audio as it would from the radio's codec, so its decoders
+  work: the FT8 stations send real FT8 messages (CQs and QSOs between
+  made-up calls like VE3SIM and G4SIM), which the FT8 app decodes and
+  announces, and the CW decoder reads the CW stations. Tuning off a station
+  changes its pitch, as on the air; on LSB and USB the wrong sideband is
+  silent. CW keying gives a sidetone.
 - **The screen, buttons and knobs** (`sim/sim_platform.c`): an SDL window,
   and your keyboard (see the keys below).
 - **Speech** is the firmware's own RHVoice, through your PC's sound. Every
   phrase is also printed in the terminal as `x6100-sim speech: ...`.
 
-Not simulated: receiver audio (you hear speech only, and the FT8, CW and
-RTTY decoders and the recorder get nothing to work on), Wi-Fi, Bluetooth,
-GPS, USB CAT and BASE firmware upgrades. Network CAT works with
-`--network` (see below).
+Where to listen: FT8 on 14.074, 7.074 and the other usual FT8 frequencies
+(or just open the FT8 app); CW on 14.0255, 14.0312, 7.030, 3.540 and
+21.025; talkers on 14.205 and 14.230 (USB), 7.150, 7.188 and 3.750 (LSB);
+WWV on 5, 10 and 15 MHz (AM).
+
+Not simulated: RTTY stations, Wi-Fi, Bluetooth, GPS, USB CAT and BASE
+firmware upgrades. Network CAT works with `--network` (see below).
 
 Works on Linux (tested on Ubuntu 24.04; Arch should be the same) and on
 Windows 10 or 11 through WSL2.
@@ -52,11 +64,26 @@ sudo apt install build-essential git cmake scons autoconf pkg-config libsdl2-dev
 
 ### Windows
 
-1. In PowerShell as administrator: `wsl --install -d Ubuntu-24.04`, then
-   restart when asked and set up your Ubuntu user name and password.
-2. Open Ubuntu from the Start menu and follow the Ubuntu steps above, then
-   the build below. Work in your Ubuntu home folder (`~`), not under
-   `/mnt/c`: building there is much slower.
+The easy way: a ready-made build. GitHub builds the simulator as a WSL2
+distribution of its own each time this branch changes (the "Simulator for
+Windows" workflow) and publishes it as the `simulator-latest` pre-release.
+
+1. If you don't have WSL2: in PowerShell as administrator run
+   `wsl --install`, and restart when it asks. You don't need to set up a
+   Linux distribution.
+2. Download `X6100-Simulator-Windows.zip` from the repository's
+   `simulator-latest` release, unzip it to a folder of its own, and run
+   `Install.cmd` there. It imports the distribution as `X6100Sim` and adds
+   "X6100 Simulator" to the Start menu and the desktop.
+
+To update, do the same with a newer download; your settings and logs are
+kept. `Install.cmd -Uninstall` removes it. `README-Windows.txt` in the zip
+has the keys.
+
+To build it yourself instead: in PowerShell as administrator run
+`wsl --install -d Ubuntu-24.04`, then in Ubuntu follow the Ubuntu steps
+above and the build below. Work in your Ubuntu home folder (`~`), not
+under `/mnt/c`: building there is much slower.
 
 WSL2's built-in display and sound (WSLg) open the simulator's window on
 your Windows desktop and play its speech through Windows. NVDA won't read
@@ -162,6 +189,12 @@ devices, the keyboard device (`keyboard.c`), the sound devices and mixer
 (`bt_ctl.c`), and the speech transcript (`voice.cpp`). The display is the
 simulator's implementation of `lv_drivers/display/drm.h`, with the
 same two planes and rotation as the radio.
+
+The Windows package: `sim/install.sh` puts a build into `/opt/x6100-sim`,
+and `sim/wsl/make-rootfs.sh` makes a minimal Ubuntu 24.04 around it with
+mmdebstrap (the packages are worked out from what the build links
+against), as the tarball `wsl --import` takes.
+`.github/workflows/simulator-windows.yml` runs both and publishes the zip.
 
 Two small fixes in `src/` that x86 needs and that are harmless on the
 radio: `dialog_ft8.c` declared `audio_cb()` with `unsigned int` where it

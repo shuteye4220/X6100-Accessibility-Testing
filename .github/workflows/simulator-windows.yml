@@ -1,0 +1,82 @@
+# Builds the desktop simulator (SIMULATOR.md) as a WSL2 distribution for
+# Windows, and publishes it as the "simulator-latest" pre-release:
+# X6100-Simulator-Windows.zip, with Install.cmd inside.
+name: Simulator for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [desktop-simulator]
+    paths:
+      - 'sim/**'
+      - 'src/**'
+      - 'lv_drivers/**'
+      - 'lvgl'
+      - 'sql/**'
+      - 'images/**'
+      - 'third-party/**'
+      - 'CMakeLists.txt'
+      - 'SIMULATOR.md'
+      - '.github/workflows/simulator-windows.yml'
+
+concurrency:
+  group: simulator-windows
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write     # the pre-release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git cmake scons autoconf pkg-config libsdl2-dev \
+            libnm-dev libdbus-glib-1-dev libsqlite3-dev sqlite3 libpng-dev libgps-dev \
+            libsndfile1-dev libudev-dev libpulse-dev libasound2-dev libbluetooth-dev \
+            libxkbcommon-dev libdrm-dev libliquid-dev mmdebstrap zip
+
+      # Built where it will live in the distribution: RHVoice finds its
+      # voices, and the GUI its libraries, by these paths.
+      - name: Build the simulator
+        run: |
+          sudo mkdir -p /opt/x6100-sim
+          sudo chown "$USER" /opt/x6100-sim
+          X6100_SIM_DEPS=/opt/x6100-sim/deps ./sim/build.sh "$RUNNER_TEMP/build-sim"
+          ./sim/install.sh "$RUNNER_TEMP/build-sim" /opt/x6100-sim
+
+      - name: Make the WSL distribution
+        run: |
+          mkdir -p dist
+          sudo ./sim/wsl/make-rootfs.sh "$PWD/dist/x6100-sim-wsl.tar.gz"
+          sudo chown "$USER" dist/x6100-sim-wsl.tar.gz
+          cp sim/wsl/Install.cmd sim/wsl/Install-X6100Sim.ps1 "sim/wsl/X6100 Simulator.cmd" \
+             sim/wsl/README-Windows.txt dist/
+          (cd dist && zip -0 -r ../X6100-Simulator-Windows.zip .)
+
+      - name: Keep the build
+        uses: actions/upload-artifact@v4
+        with:
+          name: X6100-Simulator-Windows
+          path: dist/
+          retention-days: 14
+
+      # A token from this workflow can't start other workflows, so the tag
+      # this makes doesn't set off the firmware build (main.yml).
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete simulator-latest --cleanup-tag --yes || true
+          gh release create simulator-latest X6100-Simulator-Windows.zip \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "X6100 simulator for Windows (latest build)" \
+            --notes "Built from ${GITHUB_REF_NAME} at ${GITHUB_SHA:0:7}. Unzip, run Install.cmd, then start X6100 Simulator. See README-Windows.txt in the zip."

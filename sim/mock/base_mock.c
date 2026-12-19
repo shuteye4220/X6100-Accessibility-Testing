@@ -12,9 +12,15 @@
  *  The flow side makes up what a patched BASE (R2RFE r13) would send: a
  *  packet of IQ samples of the 100 kHz wide slice of the band around the
  *  VFO (narrower when zoomed: the BASE decimates) every 35 ms, with the
- *  frequency it is centred on, plus the power, TX and ATU flags. The bands have some simulated activity (FT8,
- *  CW, SSB, WWV) so the spectrum, waterfall and S-meter have something to
- *  show, and PTT, ATU tuning and SWR scans behave plausibly.
+ *  frequency it is centred on, plus the power, TX and ATU flags. The bands
+ *  have some simulated activity (FT8, CW, SSB, WWV) so the spectrum,
+ *  waterfall and S-meter have something to show, and PTT, ATU tuning and
+ *  SWR scans behave plausibly.
+ *
+ *  It also makes the receiver audio the BASE would send to the codec,
+ *  demodulated from the same signals for the mode, filter and RF gain set:
+ *  real FT8 messages (ft8_lib's encoder) the GUI's FT8 app decodes, Morse
+ *  the CW decoder reads, talkers, WWV's tone and ticks, and band noise.
  */
 
 #define _GNU_SOURCE
@@ -23,11 +29,19 @@
 #include "aether_radio/x6100_control/low/flow.h"
 #include "aether_radio/x6100_control/low/gpio.h"
 #include "aether_radio/x6100_control/low/fw_upgrade.h"
+#include "aether_radio/x6100_control/control.h"
+
+#include "sim_base.h"
+
+#include <ft8lib/constants.h>
+#include <ft8lib/encode.h>
+#include <ft8lib/message.h>
 
 #include <complex.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -216,7 +230,16 @@ typedef struct {
     float       level_db;   /* relative to the noise floor */
     const char *text;       /* CW message */
     uint32_t    seed;
-    double      phase;
+    double      phase;      /* IQ carrier phase */
+
+    /* Receiver audio state */
+    double      aphase[32]; /* per tone: FT8 stations, voice harmonics */
+    float       aenv;       /* CW keying envelope */
+
+    /* FT8: each station's tones for the slot it last sent in */
+    long        ft8_slot[6];
+    uint8_t     ft8_tones[6][FT8_NN];
+    bool        ft8_valid[6];
 } sim_signal_t;
 
 static sim_signal_t signals[] = {
@@ -332,6 +355,100 @@ static bool cw_key_down(const char *text, double t) {
     return false;
 }
 
+/* ---- FT8 ---------------------------------------------------------- */
+
+/* Six stations per FT8 frequency, three in even slots and three in odd,
+ * working each other (more or less) through a QSO every four slots. */
+static const char *ft8_script[6][4] = {
+    { "CQ VE3SIM FN25",     "VE7SIM VE3SIM -12",  "VE7SIM VE3SIM RR73", "CQ VE3SIM FN25" },
+    { "CQ K1SIM FN42",      "CQ K1SIM FN42",      "G4SIM K1SIM -15",    "G4SIM K1SIM RR73" },
+    { "VA3SIM W2SIM FN20",  "VA3SIM W2SIM R-09",  "VA3SIM W2SIM 73",    "CQ W2SIM FN20" },
+    { "VE3SIM VE7SIM CN89", "VE3SIM VE7SIM R-07", "VE3SIM VE7SIM 73",   "CQ VE7SIM CN89" },
+    { "W2SIM VA3SIM -09",   "W2SIM VA3SIM RR73",  "CQ VA3SIM FN15",     "CQ VA3SIM FN15" },
+    { "CQ G4SIM IO91",      "K1SIM G4SIM IO91",   "K1SIM G4SIM R-11",   "K1SIM G4SIM 73" },
+};
+
+#define FT8_START   0.5     /* s into the slot, as WSJT-X */
+
+/* Audio offset above the dial of station st on this FT8 frequency. */
+static double ft8_offset(const sim_signal_t *s, int st) {
+    return 300.0 + st * 410.0 + (s->seed * 37u + st * 13u) % 97u;
+}
+
+/* The tones station st sends in slot slot_n, or NULL if it is listening
+ * (even-slot stations 0-2, odd-slot 3-5). */
+static const uint8_t *ft8_tones(sim_signal_t *s, int st, long slot_n) {
+    if ((slot_n & 1) != (st >= 3)) return NULL;
+    if (s->ft8_valid[st] && s->ft8_slot[st] == slot_n) return s->ft8_tones[st];
+
+    ftx_message_t msg;
+    const char   *text = ft8_script[st][(slot_n / 2) % 4];
+    if (ftx_message_encode(&msg, NULL, text) != FTX_MESSAGE_RC_OK) {
+        return NULL;
+    }
+    ft8_encode(msg.payload, s->ft8_tones[st]);
+    s->ft8_slot[st] = slot_n;
+    s->ft8_valid[st] = true;
+    return s->ft8_tones[st];
+}
+
+/* Which FT8 symbol is on the air at time t (UTC seconds), or -1. */
+static int ft8_symbol(double t, long *slot_n) {
+    *slot_n = (long)floor(t / FT8_SLOT_TIME);
+    double in = t - *slot_n * (double)FT8_SLOT_TIME - FT8_START;
+    if (in < 0.0) return -1;
+    int sym = (int)(in / FT8_SYMBOL_PERIOD);
+    return sym < FT8_NN ? sym : -1;
+}
+
+static float ft8_level(const sim_signal_t *s, int st) {
+    return s->level_db - st * 2.5f;
+}
+
+/* ---- Voice --------------------------------------------------------- */
+
+#define VOICE_MAX 32
+
+/* A talker's spectrum at time t: harmonics of a wandering pitch shaped by
+ * two formants that change every syllable, in overs of about 30 s with
+ * pauses. Frequencies are above the carrier (below it on LSB, see
+ * voice_side()). Returns the number of parts; the amplitudes include the
+ * syllable envelope, and add up to about 1 at most. */
+static int voice_parts(const sim_signal_t *s, double t, float *f, float *a) {
+    double over = fmod(t + s->seed * 11.0, 45.0);
+    if (over > 32.0) return 0;
+
+    double syl_t = t * 4.2 + s->seed;
+    long   syl = (long)floor(syl_t);
+    double ph = syl_t - syl;
+    uint32_t r = ((uint32_t)syl * 2654435761u) ^ (s->seed * 40503u) ^ 0x9E3779B9u;
+    if (!r) r = 1;
+    float u1 = urand(&r), u2 = urand(&r), u3 = urand(&r);
+    if (u3 < 0.18f) return 0;   /* a gap between words */
+
+    float  env = powf(sinf((float)(M_PI * ph)), 0.6f);
+    float  f1 = 300.0f + 500.0f * u1;
+    float  f2 = 900.0f + 1300.0f * u2;
+    double pitch = 115.0 + 18.0 * sin(t * 1.3 + s->seed) + 9.0 * sin(t * 6.1 + s->seed * 3.0);
+
+    int n = 0;
+    for (int k = 2; n < VOICE_MAX; k++) {
+        float fk = (float)(pitch * k);
+        if (fk > 2900.0f) break;
+        float d1 = (fk - f1) / 160.0f, d2 = (fk - f2) / 260.0f;
+        float g = expf(-d1 * d1) + 0.6f * expf(-d2 * d2) + 0.04f;
+        f[n] = fk;
+        a[n] = env * g * 0.3f;
+        n++;
+    }
+    return n;
+}
+
+/* Stations below 10 MHz talk on LSB, as on the air. */
+static int voice_side(const sim_signal_t *s) {
+    return s->freq < 10000000.0 ? -1 : +1;
+}
+
 /* Mix a tone into out[]: amplitude a, starting phase ph, w radians per
  * sample. A rotating phasor instead of cexpf() per sample. */
 static void add_tone(_Complex float *out, int n, float a, double ph, double w) {
@@ -363,42 +480,31 @@ static void add_signal(sim_signal_t *s, double center, double rate, double t0, f
     }
 
     case SIG_FT8: {
-        /* Six stations in the 200..2800 Hz audio window above the dial,
-         * each sending 79 random 8-FSK symbols (160 ms, 6.25 Hz spacing)
-         * from 0.5 s into every 15 s slot. Even/odd slots alternate. */
+        /* The stations' real FT8 signals: 79 8-FSK symbols of 160 ms with
+         * 6.25 Hz between tones, from 0.5 s into the 15 s slot. */
         if (fabs(off + 1500.0) > HALF_SPAN) return;
-        double slot_t = fmod(t0, 15.0) - 0.5;
-        if (slot_t < 0 || slot_t > 12.64) return;
-        long slot_n = (long)(t0 / 15.0);
-        int sym = (int)(slot_t / 0.160);
+        long slot_n;
+        int  sym = ft8_symbol(t0, &slot_n);
+        if (sym < 0) return;
         for (int st = 0; st < 6; st++) {
-            if (((slot_n + st) & 1) && st >= 3) continue;   /* lighter odd slots */
-            uint32_t seed = s->seed * 7919u + (uint32_t)st * 104729u + (uint32_t)slot_n * 31u;
-            double base = 300.0 + st * 410.0 + (seed % 97);
-            uint32_t ss = seed ^ ((uint32_t)sym * 2654435761u);
-            int tone = xorshift32(&ss) & 7;
-            double f = off + base + tone * 6.25;
-            float a = noise_amp * powf(10.0f, (s->level_db - st * 2.5f) / 20.0f);
+            const uint8_t *tones = ft8_tones(s, st, slot_n);
+            if (!tones) continue;
+            double f = off + ft8_offset(s, st) + tones[sym] * 6.25;
+            float  a = noise_amp * powf(10.0f, ft8_level(s, st) / 20.0f);
             add_tone(out, n, a, fmod(t0 * 2.0 * M_PI * f, 2.0 * M_PI), 2.0 * M_PI * f * dt);
         }
         break;
     }
 
     case SIG_SSB: {
-        /* A talker: a few voice-band harmonics with a syllable-rate
-         * envelope, on for ~70 % of the time in overs of 20-40 s. */
         if (fabs(off) > HALF_SPAN) return;
-        double over = fmod(t0 + s->seed * 11.0, 45.0);
-        if (over > 32.0) return;
-        double env = 0.5 + 0.5 * sin(t0 * 2.0 * M_PI * 3.1 + s->seed)
-                         * sin(t0 * 2.0 * M_PI * 0.7 + s->seed * 2.0);
-        if (env < 0.15) return;
-        float a = noise_amp * powf(10.0f, s->level_db / 20.0f) * (float)env;
-        double pitch = 120.0 + 25.0 * sin(t0 * 1.3 + s->seed);
-        for (int h = 3; h <= 22; h += 2) {
-            double f = off + pitch * h;
-            float ah = a / (1.0f + 0.25f * h);
-            add_tone(out, n, ah, fmod(t0 * 2.0 * M_PI * f, 2.0 * M_PI), 2.0 * M_PI * f * dt);
+        float vf[VOICE_MAX], va[VOICE_MAX];
+        int   nv = voice_parts(s, t0, vf, va);
+        float a = noise_amp * powf(10.0f, s->level_db / 20.0f) * 2.0f;
+        int   side = voice_side(s);
+        for (int k = 0; k < nv; k++) {
+            double f = off + side * vf[k];
+            add_tone(out, n, a * va[k], fmod(t0 * 2.0 * M_PI * f, 2.0 * M_PI), 2.0 * M_PI * f * dt);
         }
         break;
     }
@@ -422,6 +528,270 @@ static void add_signal(sim_signal_t *s, double center, double rate, double t0, f
         break;
     }
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Receiver audio                                                     */
+/* ------------------------------------------------------------------ */
+
+#define AUDIO_N     (X6100_SIM_AUDIO_RATE * PACKET_MS / 1000)   /* 1680 a packet */
+#define AUDIO_DT    (1.0 / X6100_SIM_AUDIO_RATE)
+
+static _Atomic(x6100_sim_audio_cb_t) audio_cb;
+static void                         *audio_user;
+
+void x6100_sim_audio_subscribe(x6100_sim_audio_cb_t cb, void *user) {
+    audio_user = user;
+    atomic_store(&audio_cb, cb);
+}
+
+/* RBJ biquad, transposed direct form II. */
+typedef struct {
+    float b0, b1, b2, a1, a2;
+    float z1, z2;
+} biquad_t;
+
+static void biquad_design(biquad_t *f, bool highpass, double fc) {
+    double w0 = 2.0 * M_PI * fc / X6100_SIM_AUDIO_RATE;
+    double c = cos(w0), al = sin(w0) / (2.0 * 0.7071);
+    double a0 = 1.0 + al;
+    double b0 = highpass ? (1.0 + c) / 2.0 : (1.0 - c) / 2.0;
+    double b1 = highpass ? -(1.0 + c) : (1.0 - c);
+    f->b0 = (float)(b0 / a0);
+    f->b1 = (float)(b1 / a0);
+    f->b2 = (float)(b0 / a0);
+    f->a1 = (float)(-2.0 * c / a0);
+    f->a2 = (float)((1.0 - al) / a0);
+}
+
+static inline float biquad_run(biquad_t *f, float x) {
+    float y = f->b0 * x + f->z1;
+    f->z1 = f->b1 * x - f->a1 * y + f->z2;
+    f->z2 = f->b2 * x - f->a2 * y;
+    return y;
+}
+
+/* The receive filter: two high-pass and two low-pass sections (24 dB per
+ * octave each side) at the filter edges the GUI sets. */
+static biquad_t rx_hp[2], rx_lp[2];
+static int      rx_lo_hz = -1, rx_hi_hz = -1;
+
+static void rx_filter_set(int lo, int hi) {
+    if (lo == rx_lo_hz && hi == rx_hi_hz) return;
+    rx_lo_hz = lo;
+    rx_hi_hz = hi;
+    for (int i = 0; i < 2; i++) {
+        biquad_design(&rx_hp[i], true, lo);
+        biquad_design(&rx_lp[i], false, hi);
+    }
+}
+
+static double audio_clock;          /* UTC seconds of the next sample */
+static float  agc_gain = 1.0f;
+static int    agc_hang;             /* packets left to hold the gain */
+static float  side_env;             /* CW sidetone keying envelope */
+static double side_phase;
+
+/* Audio frequency a signal at RF frequency f is heard at, for the mode,
+ * or a negative number if it falls on the side the mode rejects. */
+static double demod_freq(double f, uint32_t dial, x6100_mode_t mode, uint32_t tone) {
+    double d = f - (double)dial;
+    switch (mode) {
+        case x6100_mode_lsb:
+        case x6100_mode_lsb_dig: return -d;
+        case x6100_mode_cw:      return d + tone;
+        case x6100_mode_cwr:     return -d + tone;
+        default:                 return d;      /* USB and the rest */
+    }
+}
+
+static inline void add_sine(float *out, int i, float a, double *phase, double f) {
+    out[i] += a * sinf((float)*phase);
+    *phase += 2.0 * M_PI * f * AUDIO_DT;
+    if (*phase > 2.0 * M_PI) *phase -= 2.0 * M_PI;
+}
+
+/* One packet of audio, from the signals near the dial. */
+static void rx_audio(bool tx, uint32_t dial, x6100_mode_t mode, uint32_t tone, double t0) {
+    x6100_sim_audio_cb_t cb = atomic_load(&audio_cb);
+    if (!cb) return;
+
+    static float   raw[AUDIO_N];
+    static int16_t rx16[AUDIO_N], spk16[AUDIO_N];
+
+    /* Keep the audio clock running sample by sample, in step with UTC
+     * (FT8 needs that); start again if it drifts. */
+    if (fabs(audio_clock - t0) > 0.2) audio_clock = t0;
+    double ta = audio_clock;
+    audio_clock += AUDIO_N * AUDIO_DT;
+
+    uint32_t vol = reg_get(x6100_rxvol);
+    float    vol_gain = vol ? powf(10.0f, ((float)vol - 55.0f) * 0.75f / 20.0f) : 0.0f;
+
+    memset(raw, 0, sizeof(raw));
+
+    if (tx) {
+        /* Transmitting: the receiver is muted; CW gives a sidetone. */
+        uint32_t cwreg = reg_get(x6100_ks_km_kimb_cwtone_cwvol_cwtrain);
+        float    side_vol = ((cwreg >> 23) & 0x3F) / 40.0f;
+        bool     key = (mode == x6100_mode_cw || mode == x6100_mode_cwr) && morse_key_level == 0;
+        for (int i = 0; i < AUDIO_N; i++) {
+            side_env += ((key ? 1.0f : 0.0f) - side_env) * 0.005f;
+            if (side_env > 0.001f) add_sine(raw, i, 0.25f * side_env * side_vol, &side_phase, tone);
+        }
+        for (int i = 0; i < AUDIO_N; i++) {
+            rx16[i] = 0;
+            float v = raw[i] * vol_gain * 4.0f;
+            spk16[i] = (int16_t)(32767.0f * (v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v)));
+        }
+        cb(rx16, spk16, AUDIO_N, audio_user);
+        return;
+    }
+    side_env = 0.0f;
+
+    /* The receive filter. AM and FM: the GUI sends -high as the low edge. */
+    int32_t lo = (int32_t)reg_get(x6100_filter1_low);
+    int32_t hi = (int32_t)reg_get(x6100_filter1_high);
+    bool    am = (mode == x6100_mode_am), fm = (mode == x6100_mode_nfm);
+    if (am || fm) {
+        lo = 80;
+        hi = hi < 0 ? -hi : hi;
+    }
+    if (lo < 30) lo = 30;
+    if (hi > 6000) hi = 6000;
+    if (hi < lo + 100) hi = lo + 100;
+    rx_filter_set(lo, hi);
+
+    /* RF gain (0-100) before everything. */
+    float rf = (reg_get(x6100_rfg_txpwr) & 0xFF) / 100.0f;
+
+    uint8_t band = band_index(dial);
+    float   noise = 0.05f * (band < 6 ? 1.6f : (band < 12 ? 1.0f : 0.7f));
+
+    for (int i = 0; i < AUDIO_N; i++) {
+        raw[i] = noise * grand(&rng_state);
+    }
+
+    for (size_t k = 0; k < NUM_SIGNALS; k++) {
+        sim_signal_t *s = &signals[k];
+        double        off = s->freq - (double)dial;
+        float         amp = 0.05f * powf(10.0f, s->level_db / 20.0f);
+
+        if (fabs(off) > (s->type == SIG_FT8 ? 9000.0 : 6000.0)) continue;
+
+        switch (s->type) {
+        case SIG_CARRIER:
+        case SIG_CW: {
+            if (am || fm) break;
+            double af = demod_freq(s->freq, dial, mode, tone);
+            if (af <= 0.0 || af > 8000.0) break;
+            for (int i = 0; i < AUDIO_N; i++) {
+                if (s->type == SIG_CW && (i % 48) == 0) {
+                    /* the key, every ms, with 5 ms edges against clicks */
+                    bool down = cw_key_down(s->text, ta + i * AUDIO_DT);
+                    for (int j = 0; j < 48 && i + j < AUDIO_N; j++) {
+                        s->aenv += ((down ? 1.0f : 0.0f) - s->aenv) * 0.004f;
+                        add_sine(raw, i + j, amp * s->aenv, &s->aphase[0], af);
+                    }
+                }
+                if (s->type == SIG_CARRIER) add_sine(raw, i, amp, &s->aphase[0], af);
+            }
+            break;
+        }
+
+        case SIG_FT8: {
+            if (am || fm) break;
+            float st_amp[6];
+            for (int st = 0; st < 6; st++) {
+                st_amp[st] = 0.05f * powf(10.0f, ft8_level(s, st) / 20.0f);
+            }
+            for (int i = 0; i < AUDIO_N; i++) {
+                long slot_n;
+                int  sym = ft8_symbol(ta + i * AUDIO_DT, &slot_n);
+                if (sym < 0) continue;
+                for (int st = 0; st < 6; st++) {
+                    const uint8_t *tones = ft8_tones(s, st, slot_n);
+                    if (!tones) continue;
+                    double rf_f = s->freq + ft8_offset(s, st) + tones[sym] * 6.25;
+                    double af = demod_freq(rf_f, dial, mode, tone);
+                    if (af <= 0.0 || af > 8000.0) continue;
+                    add_sine(raw, i, st_amp[st], &s->aphase[st], af);
+                }
+            }
+            break;
+        }
+
+        case SIG_SSB: {
+            if (fm) break;
+            float vf[VOICE_MAX], va[VOICE_MAX];
+            int   nv = voice_parts(s, ta, vf, va);
+            int   side = voice_side(s);
+            for (int p = 0; p < nv; p++) {
+                double rf_f = s->freq + side * vf[p];
+                /* AM: an SSB voice comes through as a garble of its parts */
+                double af = am ? fabs(rf_f - (double)dial) : demod_freq(rf_f, dial, mode, tone);
+                if (af <= 0.0 || af > 8000.0) continue;
+                for (int i = 0; i < AUDIO_N; i++) {
+                    add_sine(raw, i, amp * va[p], &s->aphase[p], af);
+                }
+            }
+            break;
+        }
+
+        case SIG_WWV: {
+            if (fm) break;
+            for (int i = 0; i < AUDIO_N; i++) {
+                double t = ta + i * AUDIO_DT;
+                double frac = fmod(t, 1.0);
+                bool   tick = frac < 0.005;    /* the seconds tick */
+                float  m = tick ? 0.9f : ((fmod(t, 60.0) < 45.0) ? 0.5f : 0.0f);
+                if (am) {
+                    /* the envelope: the tone and the ticks */
+                    if (m > 0.0f) add_sine(raw, i, amp * m, &s->aphase[0], 1000.0);
+                } else {
+                    double af = demod_freq(s->freq, dial, mode, tone);
+                    if (af > 0.0 && af < 8000.0) add_sine(raw, i, amp, &s->aphase[0], af);
+                    double up = demod_freq(s->freq + 1000.0, dial, mode, tone);
+                    double dn = demod_freq(s->freq - 1000.0, dial, mode, tone);
+                    if (m > 0.0f && up > 0.0 && up < 8000.0) add_sine(raw, i, amp * m * 0.5f, &s->aphase[1], up);
+                    if (m > 0.0f && dn > 0.0 && dn < 8000.0) add_sine(raw, i, amp * m * 0.5f, &s->aphase[2], dn);
+                }
+            }
+            break;
+        }
+        }
+    }
+
+    /* Filter, then AGC: fast attack, about a second to recover, so weak
+     * and strong signals come out at a comfortable level, as on the radio. */
+    float peak = 1e-6f;
+    for (int i = 0; i < AUDIO_N; i++) {
+        float x = raw[i] * rf;
+        for (int j = 0; j < 2; j++) {
+            x = biquad_run(&rx_hp[j], x);
+            x = biquad_run(&rx_lp[j], x);
+        }
+        raw[i] = x;
+        float ax = fabsf(x);
+        if (ax > peak) peak = ax;
+    }
+    float want = 0.35f / peak;
+    if (want > 4.0f) want = 4.0f;      /* don't pump the noise up */
+    if (want < agc_gain) {
+        agc_gain = want;
+        agc_hang = 30;                  /* hold about a second */
+    } else if (agc_hang > 0) {
+        agc_hang--;
+    } else {
+        agc_gain += (want - agc_gain) * 0.03f;
+    }
+
+    for (int i = 0; i < AUDIO_N; i++) {
+        float y = tanhf(raw[i] * agc_gain);
+        rx16[i]  = (int16_t)(y * 32000.0f);
+        spk16[i] = (int16_t)(y * vol_gain * 32000.0f);
+    }
+    cb(rx16, spk16, AUDIO_N, audio_user);
 }
 
 /* ------------------------------------------------------------------ */
@@ -627,5 +997,7 @@ bool x6100_flow_read(x6100_flow_t *pack) {
     prev_lo = lo;
 
     pack->hkey = 0;
+
+    rx_audio(tx, freq, mode, tone, t0);
     return true;
 }

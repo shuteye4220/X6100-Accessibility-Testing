@@ -24,9 +24,12 @@
 
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 BUILD="$REPO/build-sim"
+# Installed (sim/install.sh: bin/ and share/ side by side) or in the repo.
+INSTALLED=0
+[ -x "$HERE/x6100_gui" ] && INSTALLED=1
 DATA="${X6100_SIM_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/x6100-sim/sd}"
 RESET=0
 NET_NS="--net"
@@ -42,7 +45,18 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-GUI="$BUILD/src/x6100_gui"
+if [ "$INSTALLED" = 1 ]; then
+    GUI="$HERE/x6100_gui"
+    SHARE="$REPO/share"
+    IMAGES="$SHARE/images"
+    PARAMS_DEFAULT="$SHARE/params.db"
+    CTY="$SHARE/cty.dat"
+else
+    GUI="$BUILD/src/x6100_gui"
+    IMAGES="$REPO/images"
+    PARAMS_DEFAULT="$BUILD/params.db"
+    CTY="$REPO/third-party/cty/cty.dat"
+fi
 if [ ! -x "$GUI" ]; then
     echo "x6100-sim: $GUI isn't built yet; see SIMULATOR.md" >&2
     exit 1
@@ -65,15 +79,15 @@ touch "$DATA/.x6100-sim"
 mkdir -p "$DATA/app_logs" "$DATA/rec" "$DATA/msg"
 
 if [ ! -f "$DATA/params.db" ]; then
-    cp "$BUILD/params.db" "$DATA/params.db"
+    cp "$PARAMS_DEFAULT" "$DATA/params.db"
     # Speech on from the start (Settings > Voice: Always); the radio's
     # default only speaks with the screen off.
     if command -v sqlite3 >/dev/null; then
         sqlite3 "$DATA/params.db" "INSERT INTO params(name, val) VALUES ('voice_mode', 2);"
     fi
 fi
-if [ ! -f "$DATA/cty.dat" ] && [ -f "$REPO/third-party/cty/cty.dat" ]; then
-    cp "$REPO/third-party/cty/cty.dat" "$DATA/cty.dat"
+if [ ! -f "$DATA/cty.dat" ] && [ -f "$CTY" ]; then
+    cp "$CTY" "$DATA/cty.dat"
 fi
 
 # Under WSL2, WSLg's display and sound sockets live in /mnt/wslg; keep them
@@ -91,7 +105,7 @@ trap 'rm -rf "$RUN_DIR"' EXIT
 LOG="$DATA/app_logs/x6100_sim_$(date +%Y-%m-%d_%H-%M-%S).txt"
 echo "x6100-sim: data in $DATA, log in $LOG"
 
-export X6100_SIM_REPO="$REPO" X6100_SIM_DATA_DIR="$DATA" X6100_SIM_GUI="$GUI" \
+export X6100_SIM_IMAGES="$IMAGES" X6100_SIM_DATA_DIR="$DATA" X6100_SIM_GUI="$GUI" \
        X6100_SIM_WSLG="$WSLG" X6100_SIM_RUN="$RUN_DIR"
 
 # --- Into the sandbox ------------------------------------------------
@@ -112,7 +126,7 @@ unshare --user --map-root-user --mount $NET_NS --pid --fork --kill-child -- bash
     mount --rbind "$X6100_SIM_DATA_DIR" /mnt
 
     mount -t tmpfs -o mode=1777,size=64m tmpfs /dev/shm
-    cp -R "$X6100_SIM_REPO/images" /dev/shm/
+    cp -R "$X6100_SIM_IMAGES" /dev/shm/images
 
     if [ -d /run/dbus ]; then
         mount -t tmpfs -o size=1m tmpfs /run/dbus

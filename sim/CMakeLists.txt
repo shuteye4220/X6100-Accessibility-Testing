@@ -37,13 +37,16 @@ target_include_directories(aether_x6100_control
     PRIVATE
         ${x6100_control_src_SOURCE_DIR}/src
 )
-target_link_libraries(aether_x6100_control PRIVATE m Threads::Threads)
+# ft8_lib (sim/.deps): the simulated FT8 stations' messages.
+target_link_libraries(aether_x6100_control PRIVATE m Threads::Threads ft8)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+pkg_check_modules(PULSE_SIMPLE REQUIRED IMPORTED_TARGET libpulse-simple)
 
-add_library(x6100_sim STATIC sim_platform.c)
-target_link_libraries(x6100_sim PUBLIC PkgConfig::SDL2 lvgl)
+add_library(x6100_sim STATIC sim_platform.c sim_audio.c)
+target_include_directories(x6100_sim PRIVATE mock)
+target_link_libraries(x6100_sim PUBLIC PkgConfig::SDL2 PkgConfig::PULSE_SIMPLE lvgl aether_x6100_control Threads::Threads)
 
 # The radio's LVGL branch (gdyuldin/lvgl, neon_draw) only builds its
 # software blending with ARM NEON: the plain C fallback of
