@@ -100,6 +100,17 @@ jobs:
         grep -q "^CONFIG_ZRAM=y$" $B/sun8i-r16-x6100_defconfig
         test -x $B/rootfs-overlay/etc/init.d/S05zram
 
+    # ardopcf (the Winlink window's ARDOP modem) reaches the radio's
+    # PulseAudio through ALSA's pulse plugin, which Buildroot 2022.11
+    # always leaves out: built here. It adds the "pulse" device only; ALSA's
+    # default device stays as it is.
+    - name: ALSA PulseAudio plugin
+      run: |
+        M=AetherX6100Buildroot/buildroot/package/alsa-plugins/alsa-plugins.mk
+        sed -i 's/--disable-pulseaudio/--enable-pulseaudio/' $M
+        echo 'ALSA_PLUGINS_DEPENDENCIES += pulseaudio' >> $M
+        grep -q -- '--enable-pulseaudio' $M && ! grep -q -- '--disable-pulseaudio' $M
+
     # Ccache
     - name: Ccache cache files
       uses: actions/cache@v4
