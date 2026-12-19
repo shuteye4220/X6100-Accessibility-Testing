@@ -60,3 +60,5 @@ build_test/
 # Desktop simulator
 /sim/.deps/
 /build-sim/
+# The simulator's Windows scripts (*.cmd is ignored above)
+!/sim/wsl/*.cmd
