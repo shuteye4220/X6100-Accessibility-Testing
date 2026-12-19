@@ -43,6 +43,7 @@ mmdebstrap --variant=minbase --components=main,universe \
     --include="$pkgs,$extra" \
     --customize-hook="mkdir -p \"\$1/opt\"" \
     --customize-hook="copy-in $OPT /opt" \
+    --customize-hook="chown -R root:root \"\$1$OPT\" && chmod -R go-w \"\$1$OPT\"" \
     --customize-hook="upload $HERE/wsl.conf /etc/wsl.conf" \
     --customize-hook="ln -sf $OPT/bin/x6100-sim \"\$1/usr/local/bin/x6100-sim\"" \
     --customize-hook="rm -rf \"\$1/var/lib/apt/lists\"/* \"\$1/var/cache/apt\"/*.bin" \
