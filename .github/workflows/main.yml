@@ -107,9 +107,12 @@ jobs:
     - name: ALSA PulseAudio plugin
       run: |
         M=AetherX6100Buildroot/buildroot/package/alsa-plugins/alsa-plugins.mk
-        sed -i 's/--disable-pulseaudio/--enable-pulseaudio/' $M
-        echo 'ALSA_PLUGINS_DEPENDENCIES += pulseaudio' >> $M
+        # The dependency in the package's own line: one added after its
+        # $(eval ...) is too late, and the plugin is built before PulseAudio.
+        sed -i -e 's/--disable-pulseaudio/--enable-pulseaudio/' \
+          -e 's/^ALSA_PLUGINS_DEPENDENCIES = host-pkgconf alsa-lib$/& pulseaudio/' $M
         grep -q -- '--enable-pulseaudio' $M && ! grep -q -- '--disable-pulseaudio' $M
+        grep -q '^ALSA_PLUGINS_DEPENDENCIES = host-pkgconf alsa-lib pulseaudio$' $M
 
     # Ccache
     - name: Ccache cache files
