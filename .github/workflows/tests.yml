@@ -1,7 +1,7 @@
 name: Unit tests
 # The JS8 library's unit tests on a PC, a few minutes. Built with
 # ENABLE_TESTING (ASan/UBSan, tests/CMakeLists.txt): the JS8 targets and
-# test_tx_level (#306); other test binaries can be added here as jobs or
+# test_tx_level (#306), test_winlink_tap; other test binaries can be added here as jobs or
 # targets.
 on:
   workflow_dispatch:
@@ -32,7 +32,7 @@ jobs:
     - name: Build the tests (ASan/UBSan)
       run: |
         cmake -B build_test -DENABLE_TESTING=YES
-        cmake --build build_test -j"$(nproc)" --target test_js8 test_js8_db test_tx_level
+        cmake --build build_test -j"$(nproc)" --target test_js8 test_js8_db test_tx_level test_winlink_tap
 
     # The three [slow] ones (long decodes of whole transmissions) left out
     - name: JS8 tests
@@ -43,3 +43,6 @@ jobs:
 
     - name: Transmit level tests
       run: build_test/tests/test_tx_level --colour-mode=ansi
+
+    - name: Winlink tap tests
+      run: build_test/tests/test_winlink_tap --colour-mode=ansi

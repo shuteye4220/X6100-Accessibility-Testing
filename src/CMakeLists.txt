@@ -50,7 +50,7 @@ target_sources(${PROJECT_NAME} PUBLIC
     dialog_wefax.c wefax/decoder.c wefax/stations.c
     # SSTV
     dialog_sstv.c sstv_resources.c sstv/decoder.c sstv/encoder.c sstv/autodetect.c sstv/vis.c sstv/linesync.c sstv/preview.c sstv/sstv_denoise.c sstv/sstv_dnn.c sstv/syncgrid.c
-    dialog_winlink.c winlink_rig.c
+    dialog_winlink.c winlink_rig.c winlink_tap.c
 )
 
 add_subdirectory(fonts)

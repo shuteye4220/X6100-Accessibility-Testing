@@ -6,11 +6,16 @@
  *  Winlink window. See dialog_winlink.h.
  *
  *  Start runs two programs, stopped again by Stop or closing the window:
- *  - xara (/usr/bin/xara), a VARA HF modem: it hears the receiver on the
- *    capture device the DSP reads, transmits into the codec output, and
- *    keys the radio through winlink_rig.c (rigctld on 127.0.0.1:4532).
- *    Its output is read here: connections, speed and errors are shown
- *    and spoken.
+ *  - The modem, one of three (the Modem key): xara (VARA HF), Mercury or
+ *    ardopcf (ARDOP). It hears the receiver on the capture device the DSP
+ *    reads and transmits into the codec output. xara keys the radio
+ *    itself through winlink_rig.c (rigctld on 127.0.0.1:4532); for the
+ *    other two Pat does, through the same, when the modem asks.
+ *    The modem listens on the radio only, on its usual ports plus 10;
+ *    its usual ports are winlink_tap.c's, which passes everything on and
+ *    copies the command lines here: connections, speed and busy are
+ *    shown and spoken from them. The modem's own output is read for why
+ *    it stopped, if it does.
  *  - Pat (/usr/bin/pat), the Winlink client, with its web page on port
  *    8080. Its settings come from the environment (PAT_*), so its own
  *    file - with the Winlink password set on its web page - is never
@@ -40,6 +45,7 @@
 #include "voice.h"
 #include "voice_text.h"
 #include "winlink_rig.h"
+#include "winlink_tap.h"
 #include "cfg/cfg_api.h"
 #include "lvgl/lvgl.h"
 
@@ -47,6 +53,7 @@
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <math.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -64,13 +71,13 @@
 
 extern char **environ;
 
-#define XARA_BIN    "/usr/bin/xara"
 #define PAT_BIN     "/usr/bin/pat"
 #define DATA_DIR    "/mnt/winlink"
 #define PAT_OUT     DATA_DIR "/pat-output.txt" /* Pat's screen output, this run */
+#define MERCURY_INI DATA_DIR "/mercury.ini"    /* written at each start */
 #define CAPTURE_DEV "alsa_input.platform-sound.stereo-fallback"
 #define PLAYBACK_DEV "alsa_output.platform-sound.stereo-fallback"
-#define VARA_PORT   8300
+#define MODEM_OFFSET 10 /* the modem's own ports: its usual ones plus this */
 #define PAT_PORT    8080
 #define MAX_PWR     5.0f
 
@@ -83,11 +90,39 @@ typedef enum {
     LINK_CONNECTED,
 } link_state_t;
 
-static const int bw_hz[] = {500, 2300, 2750};
+typedef enum {
+    MODEM_VARA,    /* xara */
+    MODEM_MERCURY,
+    MODEM_ARDOP,   /* ardopcf */
+    MODEM_COUNT,
+} modem_id_t;
 
-/* Filter for each bandwidth, around VARA's 1500 Hz centre. */
-static const int filter_low[]  = {1000, 200, 50};
-static const int filter_high[] = {2000, 2800, 2950};
+typedef struct {
+    const char *name;      /* shown and spoken */
+    const char *bin;
+    bool        ardop;     /* ARDOP's host protocol and Pat transport, not VARA's */
+    int         port;      /* the usual command port; data on the next */
+    int         bw_hz[3];  /* the Bandwidth key's three */
+    int         filter_low[3], filter_high[3]; /* around the 1500 Hz centre */
+} modem_t;
+
+static const modem_t modems[MODEM_COUNT] = {
+    [MODEM_VARA]    = {"VARA", "/usr/bin/xara", false, 8300, {500, 2300, 2750}, {1000, 200, 50}, {2000, 2800, 2950}},
+    [MODEM_MERCURY] = {"Mercury", "/usr/bin/mercury", false, 8300, {500, 2300, 2750}, {1000, 200, 50}, {2000, 2800, 2950}},
+    [MODEM_ARDOP]   = {"ARDOP", "/usr/bin/ardopcf", true, 8515, {500, 1000, 2000}, {1000, 900, 400}, {2000, 2100, 2600}},
+};
+
+static const modem_t *cur_modem(void) {
+    int m = param_i_get(cfg.winlink.modem());
+
+    return &modems[m >= 0 && m < MODEM_COUNT ? m : MODEM_VARA];
+}
+
+static int bw_now(void) {
+    int b = param_i_get(cfg.winlink.bw());
+
+    return cur_modem()->bw_hz[b >= 0 && b < 3 ? b : 1];
+}
 
 static void construct_cb(lv_obj_t *parent);
 static void destruct_cb();
@@ -99,12 +134,14 @@ static void network_cb(button_data_t *btn);
 static void status_cb(button_data_t *btn);
 static void drive_cb(button_data_t *btn);
 static void registered_cb(button_data_t *btn);
+static void modem_cb(button_data_t *btn);
 
 static const char *start_label(void);
 static const char *bw_label(void);
 static const char *network_label(void);
 static const char *drive_label(void);
 static const char *registered_label(void);
+static const char *modem_label(void);
 
 static buttons_page_t page_1;
 static buttons_page_t page_2;
@@ -118,12 +155,13 @@ static button_data_t btn_status = {.type = BTN_TEXT, .label = "Status", .press =
 static button_data_t btn_p2 = {.type = BTN_TEXT, .label = "(WL 2:2)", .press = button_next_page_cb, .next = &page_1, .voice = "Winlink page 2"};
 static button_data_t btn_drive = {.type = BTN_TEXT_FN, .label_fn = drive_label, .press = drive_cb};
 static button_data_t btn_registered = {.type = BTN_TEXT_FN, .label_fn = registered_label, .press = registered_cb};
+static button_data_t btn_modem = {.type = BTN_TEXT_FN, .label_fn = modem_label, .press = modem_cb};
 
 static buttons_page_t page_1 = {
     {&btn_p1, &btn_start, &btn_bw, &btn_network, &btn_status}
 };
 static buttons_page_t page_2 = {
-    {&btn_p2, &btn_drive, &btn_registered}
+    {&btn_p2, &btn_drive, &btn_registered, &btn_modem}
 };
 
 static dialog_t dialog = {
@@ -139,12 +177,14 @@ dialog_t *dialog_winlink = &dialog;
 static struct {
     bool         running;
     bool         network;          /* off whenever the window opens */
-    pid_t        xara;
+    pid_t        modem;
     pid_t        pat;
-    int          xara_out;         /* xara's stdout and stderr, non-blocking */
+    int          modem_out;        /* the modem's stdout and stderr, non-blocking */
+    const modem_t *m;              /* the one running */
     char         partial[256];     /* an unfinished line from it */
     size_t       partial_len;
     char         why[LINE_LEN];    /* the modem's last note, said if it stops */
+    bool         why_bad;          /* that note reads like an error */
     bool         after_panic;      /* the next line is a crash's message */
     lv_timer_t  *timer;
 
@@ -172,7 +212,7 @@ static const char *start_label(void) {
 static const char *bw_label(void) {
     static char buf[24];
 
-    snprintf(buf, sizeof(buf), "BW:\n%d Hz", bw_hz[param_i_get(cfg.winlink.bw())]);
+    snprintf(buf, sizeof(buf), "BW:\n%d Hz", bw_now());
     return buf;
 }
 
@@ -189,6 +229,13 @@ static const char *drive_label(void) {
 
 static const char *registered_label(void) {
     return param_i_get(cfg.winlink.registered()) ? "Speeds:\nRegistered" : "Speeds:\nFree";
+}
+
+static const char *modem_label(void) {
+    static char buf[24];
+
+    snprintf(buf, sizeof(buf), "Modem:\n%s", cur_modem()->name);
+    return buf;
 }
 
 /***** Text *****/
@@ -256,12 +303,12 @@ static void status_text(char *out, size_t n, bool spoken) {
 
     out[0] = '\0';
     if (!S.running) {
-        append(out, n, &o, "Winlink stopped. Bandwidth %d hertz. Network access %s.", bw_hz[param_i_get(cfg.winlink.bw())],
+        append(out, n, &o, "Winlink stopped. Modem %s, bandwidth %d hertz. Network access %s.", cur_modem()->name, bw_now(),
                S.network ? "on" : "off");
         return;
     }
 
-    append(out, n, &o, "Winlink running. ");
+    append(out, n, &o, "Winlink running, %s. ", S.m->name);
     switch (S.link) {
         case LINK_CONNECTED:
             if (spoken) {
@@ -282,8 +329,8 @@ static void status_text(char *out, size_t n, bool spoken) {
             append(out, n, &o, "Not connected%s. ", S.busy ? ", channel busy" : "");
             break;
     }
-    append(out, n, &o, "Bandwidth %d hertz%s. ", bw_hz[param_i_get(cfg.winlink.bw())],
-           param_i_get(cfg.winlink.registered()) ? ", registered speeds" : "");
+    append(out, n, &o, "Bandwidth %d hertz%s. ", bw_now(),
+           S.m == &modems[MODEM_VARA] && param_i_get(cfg.winlink.registered()) ? ", registered speeds" : "");
 
     local_ip(ip, sizeof(ip));
     if (!S.network) {
@@ -349,11 +396,9 @@ static void set_why(const char *text, bool untagged) {
     snprintf(S.why, sizeof(S.why), "%s", text);
 }
 
-/* "    14.980 < CONNECTED TEST1 TEST2 2300": what the modem tells its
- * client. "xara: ...": its own messages. The rest (frames, commands) is
- * left alone, but for a call ("> Connect { mycall: "A", remote: "B" }"). */
-static void modem_line(char *line) {
-    char text[128], call[64];
+/* xara: "xara: ..." are its own messages. Time-stamped lines ("    14.980
+ * < CONNECTED ...") are its client's traffic, seen by the tap instead. */
+static void xara_line(char *line) {
     char *p = line;
 
     while (*p == ' ') {
@@ -394,57 +439,175 @@ static void modem_line(char *line) {
             show();
             set_why(p, true);
         }
+    }
+}
+
+/* Mercury and ardopcf log a great deal; for a stop, the last line that
+ * reads like an error ("[ERR]", "error", "failed"...), or else the last
+ * line. Without colour codes, and without the time and the tags in
+ * front: Mercury's "2026-12-19 10:49:21.795 [+0.006s] [ERR] [audio] ". */
+static void log_line_of(char *line) {
+    char *p = line, *o = line;
+
+    /* Colour: ESC [ ... letter */
+    while (*p) {
+        if (*p == '\x1b') {
+            p++;
+            if (*p == '[') {
+                p++;
+                while (*p && !isalpha((unsigned char)*p)) {
+                    p++;
+                }
+                if (*p) {
+                    p++;
+                }
+            }
+        } else {
+            *o++ = *p++;
+        }
+    }
+    *o = '\0';
+
+    p = line;
+    while (*p && (isdigit((unsigned char)*p) || *p == ':' || *p == '.' || *p == '-' || *p == ' ')) {
+        p++;
+    }
+
+    bool  bad = false;
+    char *close;
+
+    while (*p == '[' && (close = strchr(p, ']'))) {
+        if (!strncasecmp(p, "[ERR", 4) || !strncasecmp(p, "[FATAL", 6) || !strncasecmp(p, "[CRIT", 5)) {
+            bad = true;
+        }
+        p = close + 1;
+        while (*p == ' ') {
+            p++;
+        }
+    }
+    if (!*p) {
         return;
     }
+    if (!bad) {
+        static const char *const words[] = {"error", "fail", "fatal", "cannot", "can't", "unable", "not found",
+                                            "denied", "refused", "no such"};
 
-    /* Past the time stamp */
-    while (*p && (isdigit((unsigned char)*p) || *p == '.')) {
-        p++;
+        for (size_t i = 0; i < sizeof(words) / sizeof(words[0]) && !bad; i++) {
+            bad = strcasestr(p, words[i]) != NULL;
+        }
     }
-    while (*p == ' ') {
-        p++;
+    if (bad) {
+        snprintf(S.why, sizeof(S.why), "%s", p);
+        S.why_bad = true;
+    } else if (!S.why_bad) {
+        snprintf(S.why, sizeof(S.why), "%s", p);
     }
+}
 
-    if (!strncmp(p, "> Connect", 9)) {
-        char *r = strstr(p, "remote: \"");
+static void modem_line(char *line) {
+    if (S.m == &modems[MODEM_VARA]) {
+        xara_line(line);
+    } else {
+        log_line_of(line);
+    }
+}
 
-        if (r) {
-            r += 9;
-            size_t len = strcspn(r, "\"");
+static void read_modem(void) {
+    char buf[512];
 
-            snprintf(S.remote, sizeof(S.remote), "%.*s", (int)(len < sizeof(S.remote) ? len : sizeof(S.remote) - 1), r);
-            S.link = LINK_CALLING;
-            say_call(S.remote, call, sizeof(call));
-            snprintf(text, sizeof(text), "Calling %s", call);
-            event(p + 2, text);
+    for (;;) {
+        ssize_t n = read(S.modem_out, buf, sizeof(buf));
+
+        if (n <= 0) {
+            return; /* nothing now (EAGAIN), or it closed: the exit is seen by waitpid */
+        }
+        for (ssize_t i = 0; i < n; i++) {
+            if (buf[i] == '\n' || buf[i] == '\r') {
+                if (S.partial_len > 0) {
+                    S.partial[S.partial_len] = '\0';
+                    modem_line(S.partial);
+                    S.partial_len = 0;
+                }
+            } else if (S.partial_len < sizeof(S.partial) - 1) {
+                S.partial[S.partial_len++] = buf[i];
+            }
+        }
+    }
+}
+
+/***** What the modem and its client say to each other (winlink_tap.c) *****/
+
+/* "VE3XYZ-7" from the start of s: a callsign, at most n - 1 long. */
+static void take_call(const char *s, char *out, size_t n) {
+    size_t len = 0;
+
+    while (s[len] && s[len] != ' ' && len < n - 1) {
+        len++;
+    }
+    snprintf(out, n, "%.*s", (int)len, s);
+}
+
+static void calling(const char *target) {
+    char call[64], text[96];
+
+    take_call(target, S.remote, sizeof(S.remote));
+    if (!S.remote[0]) {
+        return;
+    }
+    S.link = LINK_CALLING;
+    say_call(S.remote, call, sizeof(call));
+    snprintf(text, sizeof(text), "Calling %s", call);
+    snprintf(call, sizeof(call), "Calling %s", S.remote);
+    event(call, text);
+}
+
+static void connected(const char *remote, bool incoming, const char *shown) {
+    char call[64], text[96];
+
+    take_call(remote, S.remote, sizeof(S.remote));
+    S.link = LINK_CONNECTED;
+    S.bps  = 0;
+    say_call(S.remote, call, sizeof(call));
+    snprintf(text, sizeof(text), incoming ? "%s connected" : "Connected to %s", call);
+    event(shown, text);
+}
+
+static void disconnected(const char *shown) {
+    bool was = S.link == LINK_CONNECTED;
+
+    if (S.link == LINK_IDLE) {
+        return; /* ARDOP says it twice: DISCONNECTED, then NEWSTATE DISC */
+    }
+    S.link = LINK_IDLE;
+    S.bps  = 0;
+    event(shown, was ? "Disconnected" : "No connection");
+}
+
+/* VARA (xara, Mercury). To the modem "CONNECT MYCALL TARGET"; from it
+ * "CONNECTED A B 2300" (A called B), "DISCONNECTED", "BUSY ON|OFF",
+ * "BITRATE (4) 175 bps". */
+static void vara_line(const char *p, bool from_modem) {
+    if (!from_modem) {
+        if (!strncmp(p, "CONNECT ", 8)) {
+            const char *target = strchr(p + 8, ' ');
+
+            if (target) {
+                calling(target + 1);
+            }
         }
         return;
     }
-    if (strncmp(p, "< ", 2)) {
-        return;
-    }
-    p += 2;
-
     if (!strncmp(p, "CONNECTED ", 10)) {
         char a[16] = "", b[16] = "";
 
         sscanf(p + 10, "%15s %15s", a, b);
-        /* "A B": A called B. The other station is whichever isn't us. */
+        /* The other station is whichever isn't us. */
         bool incoming = strcasecmp(a, S.mycall) != 0;
-        snprintf(S.remote, sizeof(S.remote), "%s", incoming ? a : b);
-        S.link = LINK_CONNECTED;
-        S.bps  = 0;
-        say_call(S.remote, call, sizeof(call));
-        snprintf(text, sizeof(text), incoming ? "%s connected" : "Connected to %s", call);
-        event(p, text);
-    } else if (!strncmp(p, "DISCONNECTED", 12)) {
-        bool was = S.link == LINK_CONNECTED;
 
-        S.link = LINK_IDLE;
-        S.bps  = 0;
-        event(p, was ? "Disconnected" : "No connection");
+        connected(incoming ? a : b, incoming, p);
+    } else if (!strncmp(p, "DISCONNECTED", 12)) {
+        disconnected(p);
     } else if (!strncmp(p, "BITRATE", 7)) {
-        /* "BITRATE (4)  175 bps TX": shown, and said by Status */
         int level, bps;
 
         if (sscanf(p, "BITRATE (%d) %d", &level, &bps) == 2) {
@@ -458,23 +621,36 @@ static void modem_line(char *line) {
     }
 }
 
-static void read_modem(void) {
-    char buf[512];
-
-    for (;;) {
-        ssize_t n = read(S.xara_out, buf, sizeof(buf));
-
-        if (n <= 0) {
-            return; /* nothing now (EAGAIN), or it closed: the exit is seen by waitpid */
+/* ARDOP (ardopcf). To the modem "ARQCALL TARGET 5"; from it "CONNECTED
+ * REMOTE 500" (either way round: ours if we were calling), "DISCONNECTED"
+ * and "NEWSTATE DISC", "BUSY TRUE|FALSE". */
+static void ardop_line(const char *p, bool from_modem) {
+    if (!from_modem) {
+        if (!strncmp(p, "ARQCALL ", 8)) {
+            calling(p + 8);
         }
-        for (ssize_t i = 0; i < n; i++) {
-            if (buf[i] == '\n') {
-                S.partial[S.partial_len] = '\0';
-                modem_line(S.partial);
-                S.partial_len = 0;
-            } else if (S.partial_len < sizeof(S.partial) - 1) {
-                S.partial[S.partial_len++] = buf[i];
-            }
+        return;
+    }
+    if (!strncmp(p, "CONNECTED ", 10)) {
+        connected(p + 10, S.link != LINK_CALLING, p);
+    } else if (!strncmp(p, "DISCONNECTED", 12) || !strncmp(p, "NEWSTATE DISC", 13)) { /* "NEWSTATE DISC " */
+        disconnected(p);
+    } else if (!strncmp(p, "BUSY TRUE", 9)) {
+        S.busy = true;
+    } else if (!strncmp(p, "BUSY FALSE", 10)) {
+        S.busy = false;
+    }
+}
+
+static void read_tap(void) {
+    char line[160];
+    bool from_modem;
+
+    while (winlink_tap_line(line, sizeof(line), &from_modem)) {
+        if (S.m->ardop) {
+            ardop_line(line, from_modem);
+        } else {
+            vara_line(line, from_modem);
         }
     }
 }
@@ -507,20 +683,20 @@ static pid_t spawn(const char *path, char *const argv[], char *const envp[], int
 
 /* Stops both programs: asked first, together, then made to after 2 s. */
 static void end_both(void) {
-    pid_t *pids[] = {&S.pat, &S.xara};
+    pid_t *pids[] = {&S.pat, &S.modem};
 
     for (int i = 0; i < 2; i++) {
         if (*pids[i] > 0) {
             kill(*pids[i], SIGTERM);
         }
     }
-    for (int t = 0; t < 40 && (S.pat > 0 || S.xara > 0); t++) {
+    for (int t = 0; t < 40 && (S.pat > 0 || S.modem > 0); t++) {
         for (int i = 0; i < 2; i++) {
             if (*pids[i] > 0 && waitpid(*pids[i], NULL, WNOHANG) == *pids[i]) {
                 *pids[i] = -1;
             }
         }
-        if (S.pat > 0 || S.xara > 0) {
+        if (S.pat > 0 || S.modem > 0) {
             usleep(50000);
         }
     }
@@ -616,6 +792,7 @@ static void timer_cb(lv_timer_t *t) {
         return;
     }
     read_modem();
+    read_tap();
 
     uint32_t to = winlink_rig_timeouts();
 
@@ -628,21 +805,25 @@ static void timer_cb(lv_timer_t *t) {
      * exits are theirs to collect. */
     int status;
 
-    if (S.xara > 0 && waitpid(S.xara, &status, WNOHANG) == S.xara) {
-        char how[64], shown[LINE_LEN], said[LINE_LEN * 2 + 96];
+    if (S.modem > 0 && waitpid(S.modem, &status, WNOHANG) == S.modem) {
+        char        how[64], shown[LINE_LEN], said[LINE_LEN * 2 + 96];
+        const char *name = S.m->name;
 
-        S.xara = -1;
+        S.modem = -1;
         read_modem(); /* its last words */
         stop_modem();
         exit_text(status, how, sizeof(how));
-        snprintf(shown, sizeof(shown), "Modem stopped: %s", how);
+        snprintf(shown, sizeof(shown), "%s stopped: %s", name, how);
         if (S.why[0]) {
             char spoken[LINE_LEN * 2];
 
+            if (S.m != &modems[MODEM_VARA]) {
+                log_line(S.why); /* xara's notes are in the list already */
+            }
             voice_text_decoded(S.why, spoken, sizeof(spoken));
-            snprintf(said, sizeof(said), "Modem stopped, %s. Its last words: %s", how, spoken);
+            snprintf(said, sizeof(said), "%s stopped, %s. Its last words: %s", name, how, spoken);
         } else {
-            snprintf(said, sizeof(said), "Modem stopped, %s. It said nothing about why.", how);
+            snprintf(said, sizeof(said), "%s stopped, %s. It said nothing about why.", name, how);
         }
         event(shown, said);
         return;
@@ -669,99 +850,21 @@ static void timer_cb(lv_timer_t *t) {
     }
 }
 
-static bool start_modem(void) {
-    const char *call = PARAM_T_GET(cfg.callsign());
-    const char *grid = PARAM_T_GET(cfg.qth());
-    char        bw[8], drive[8], addr[16], vara_addr[32], http_addr[32];
-
-    if (!valid_call(call)) {
-        event("Set your call sign first (APP, Callsign)", "Set your call sign first, in the Callsign app.");
-        return false;
+/* environ without the variables starting with any of drop (a NULL-ended
+ * list: "PAT_" for all of Pat's, "PULSE_SINK=" for that one), and with the
+ * extra ones that aren't NULL. NULL if out of memory; free() it. */
+static bool dropped(const char *var, const char *const drop[]) {
+    for (size_t i = 0; drop[i]; i++) {
+        if (!strncmp(var, drop[i], strlen(drop[i]))) {
+            return true;
+        }
     }
-    if (access(XARA_BIN, X_OK) != 0 || access(PAT_BIN, X_OK) != 0) {
-        event("xara or Pat is missing from this image", "Winlink programs are missing from this firmware.");
-        return false;
-    }
-    if (!winlink_rig_start()) {
-        event("Rig control port 4532 is in use", "Can't start: rig control port in use.");
-        return false;
-    }
+    return false;
+}
 
-    snprintf(S.mycall, sizeof(S.mycall), "%s", call);
-    for (char *c = S.mycall; *c; c++) {
-        *c = (char)toupper((unsigned char)*c);
-    }
-
-    int b = param_i_get(cfg.winlink.bw());
-
-    /* Radio: digital USB, a filter for the bandwidth, FT8's power limit. */
-    cparam_i_set(cfg.cur.mode(), x6100_mode_usb_dig);
-    cparam_i_set(cfg.filter.low(), filter_low[b]);
-    cparam_i_set(cfg.filter.high(), filter_high[b]);
-    if (param_f_get(cfg.pwr()) > MAX_PWR) {
-        radio_set_pwr(MAX_PWR);
-        msg_update_text_fmt("Power was limited to %0.0fW", MAX_PWR);
-    }
-
-    mkdir(DATA_DIR, 0700);
-
-    snprintf(bw, sizeof(bw), "%d", bw_hz[b]);
-    snprintf(drive, sizeof(drive), "%d", (int)param_i_get(cfg.winlink.drive()));
-    snprintf(addr, sizeof(addr), "%s", S.network ? "0.0.0.0" : "127.0.0.1");
-
-    /* The modem */
-    int fds[2];
-
-    if (pipe2(fds, O_CLOEXEC) != 0) {
-        winlink_rig_stop();
-        return false;
-    }
-
-    char *xara_argv[] = {
-        "xara",          "--call",  S.mycall,      "--hf",         bw,
-        "--audio",       "pulse",   "--capture",   CAPTURE_DEV,    "--playback",
-        PLAYBACK_DEV,    "--radio", "--ptt",       "rigctld:127.0.0.1:4532",
-        "--drive-db",    drive,     "--addr",      addr,           "--port",
-        "8300",          "--kiss-port", "off",
-        param_i_get(cfg.winlink.registered()) ? "--registered" : NULL,
-        NULL,
-    };
-
-    S.xara = spawn(XARA_BIN, xara_argv, environ, fds[1]);
-    close(fds[1]);
-    if (S.xara < 0) {
-        close(fds[0]);
-        winlink_rig_stop();
-        event("The modem didn't start", "The modem didn't start.");
-        return false;
-    }
-    S.xara_out = fds[0];
-    fcntl(S.xara_out, F_SETFL, fcntl(S.xara_out, F_GETFL) | O_NONBLOCK);
-    S.partial_len = 0;
-    S.why[0]       = '\0';
-    S.after_panic  = false;
-
-    /* Pat: settings for this run in its environment */
-    char env_call[48], env_grid[48], env_http[64], env_vara[64], env_bw[48];
-    char *extra[] = {
-        env_call, env_http, env_vara, env_bw,
-        "PAT_VARAHF_RIG=x6100",
-        "PAT_VARAHF_PTTCONTROL=false",
-        "PAT_HAMLIB_RIGS_x6100_ADDRESS=127.0.0.1:4532",
-        "PAT_HAMLIB_RIGS_x6100_NETWORK=tcp",
-        valid_grid(grid) ? env_grid : NULL,
-    };
-    size_t n_extra = sizeof(extra) / sizeof(extra[0]);
-
-    snprintf(vara_addr, sizeof(vara_addr), "127.0.0.1:%d", VARA_PORT);
-    snprintf(http_addr, sizeof(http_addr), "%s:%d", addr, PAT_PORT);
-    snprintf(env_call, sizeof(env_call), "PAT_MYCALL=%s", S.mycall);
-    snprintf(env_grid, sizeof(env_grid), "PAT_LOCATOR=%s", grid);
-    snprintf(env_http, sizeof(env_http), "PAT_HTTPADDR=%s", http_addr);
-    snprintf(env_vara, sizeof(env_vara), "PAT_VARAHF_ADDR=%s", vara_addr);
-    snprintf(env_bw, sizeof(env_bw), "PAT_VARAHF_BANDWIDTH=%d", bw_hz[b]);
-
+static char **env_with(const char *const drop[], char *const extra[], size_t n_extra) {
     size_t n_env = 0;
+
     while (environ[n_env]) {
         n_env++;
     }
@@ -770,11 +873,10 @@ static bool start_modem(void) {
     size_t k    = 0;
 
     if (!envp) {
-        stop_modem();
-        return false;
+        return NULL;
     }
     for (size_t i = 0; i < n_env; i++) {
-        if (strncmp(environ[i], "PAT_", 4) != 0) {
+        if (!dropped(environ[i], drop)) {
             envp[k++] = environ[i];
         }
     }
@@ -784,6 +886,202 @@ static bool start_modem(void) {
         }
     }
     envp[k] = NULL;
+    return envp;
+}
+
+/* Mercury's settings for this run: the transmit level, and time for Pat
+ * to key the radio when Mercury asks, before its audio starts. No
+ * message store (it would write to the card all along). */
+#define MERCURY_TX_DELAY_MS 100
+
+static bool write_mercury_ini(int drive_db) {
+    FILE *f = fopen(MERCURY_INI, "we");
+
+    if (!f) {
+        return false;
+    }
+    fprintf(f,
+            "; Written by the Winlink window at each start: changes here are lost.\n"
+            "[main]\nui_enabled = false\n\n"
+            "[ptt]\nmethod = none\n\n"
+            "[audio]\ntx_gain_db = %d.0\ntx_delay_ms = %d\n\n"
+            "[store]\nenabled = false\n",
+            drive_db, MERCURY_TX_DELAY_MS);
+    return fclose(f) == 0;
+}
+
+/* ardopcf's drive is a percentage of full scale: -10 dB is 32. */
+static int ardop_drive(int drive_db) {
+    int pct = (int)(100.0 * pow(10.0, drive_db / 20.0) + 0.5);
+
+    return pct < 1 ? 1 : pct > 100 ? 100 : pct;
+}
+
+static pid_t spawn_modem(const modem_t *m, int drive_db, const char *mport, int out_fd) {
+    char  bw[8], drive[8], hostcmds[64];
+    pid_t pid;
+
+    snprintf(bw, sizeof(bw), "%d", bw_now());
+    snprintf(drive, sizeof(drive), "%d", drive_db);
+
+    if (m == &modems[MODEM_VARA]) {
+        char *argv[] = {
+            "xara",         "--call",      S.mycall,     "--hf",         bw,
+            "--audio",      "pulse",       "--capture",  CAPTURE_DEV,    "--playback",
+            PLAYBACK_DEV,   "--radio",     "--ptt",      "rigctld:127.0.0.1:4532",
+            "--drive-db",   drive,         "--addr",     "127.0.0.1",    "--port",
+            (char *)mport,  "--kiss-port", "off",
+            param_i_get(cfg.winlink.registered()) ? "--registered" : NULL,
+            NULL,
+        };
+
+        return spawn(m->bin, argv, environ, out_fd);
+    }
+
+    if (m == &modems[MODEM_MERCURY]) {
+        if (!write_mercury_ini(drive_db)) {
+            return -1;
+        }
+        /* Its bandwidth is Pat's to set, as for VARA. */
+        char *argv[] = {
+            "mercury", "-C", MERCURY_INI, "-x", "pulse", "-i", CAPTURE_DEV, "-o", PLAYBACK_DEV, "-p", (char *)mport, NULL,
+        };
+
+        return spawn(m->bin, argv, environ, out_fd);
+    }
+
+    /* ardopcf: ALSA's PulseAudio device, pointed at the radio's. Pat sets
+     * its callsign and bandwidth. */
+    char  src[96], sink[96];
+    char *extra[] = {src, sink};
+
+    snprintf(src, sizeof(src), "PULSE_SOURCE=%s", CAPTURE_DEV);
+    snprintf(sink, sizeof(sink), "PULSE_SINK=%s", PLAYBACK_DEV);
+    snprintf(hostcmds, sizeof(hostcmds), "DRIVELEVEL %d", ardop_drive(drive_db));
+
+    static const char *const drop[] = {"PULSE_SOURCE=", "PULSE_SINK=", NULL};
+    char                   **envp   = env_with(drop, extra, 2);
+    char  *argv[] = {"ardopcf", "--nologfile", "--hostcommands", hostcmds, (char *)mport, "pulse", "pulse", NULL};
+
+    if (!envp) {
+        return -1;
+    }
+    pid = spawn(m->bin, argv, envp, out_fd);
+    free(envp);
+    return pid;
+}
+
+static bool start_modem(void) {
+    const char    *call = PARAM_T_GET(cfg.callsign());
+    const char    *grid = PARAM_T_GET(cfg.qth());
+    const modem_t *m    = cur_modem();
+    char           addr[16], mport[8], text[96];
+
+    if (!valid_call(call)) {
+        event("Set your call sign first (APP, Callsign)", "Set your call sign first, in the Callsign app.");
+        return false;
+    }
+    if (access(m->bin, X_OK) != 0 || access(PAT_BIN, X_OK) != 0) {
+        snprintf(text, sizeof(text), "%s or Pat is missing from this firmware.", m->name);
+        event(text, text);
+        return false;
+    }
+    if (!winlink_rig_start()) {
+        event("Rig control port 4532 is in use", "Can't start: rig control port in use.");
+        return false;
+    }
+
+    snprintf(addr, sizeof(addr), "%s", S.network ? "0.0.0.0" : "127.0.0.1");
+    if (!winlink_tap_start(addr, m->port, m->port + MODEM_OFFSET)) {
+        winlink_rig_stop();
+        snprintf(text, sizeof(text), "Modem port %d or %d is in use", m->port, m->port + 1);
+        event(text, "Can't start: the modem's port is in use.");
+        return false;
+    }
+    S.m = m;
+
+    snprintf(S.mycall, sizeof(S.mycall), "%s", call);
+    for (char *c = S.mycall; *c; c++) {
+        *c = (char)toupper((unsigned char)*c);
+    }
+
+    int b = param_i_get(cfg.winlink.bw());
+
+    b = b >= 0 && b < 3 ? b : 1;
+
+    /* Radio: digital USB, a filter for the bandwidth, FT8's power limit. */
+    cparam_i_set(cfg.cur.mode(), x6100_mode_usb_dig);
+    cparam_i_set(cfg.filter.low(), m->filter_low[b]);
+    cparam_i_set(cfg.filter.high(), m->filter_high[b]);
+    if (param_f_get(cfg.pwr()) > MAX_PWR) {
+        radio_set_pwr(MAX_PWR);
+        msg_update_text_fmt("Power was limited to %0.0fW", MAX_PWR);
+    }
+
+    mkdir(DATA_DIR, 0700);
+
+    /* The modem */
+    int fds[2];
+
+    if (pipe2(fds, O_CLOEXEC) != 0) {
+        stop_modem();
+        return false;
+    }
+    snprintf(mport, sizeof(mport), "%d", m->port + MODEM_OFFSET);
+    S.modem = spawn_modem(m, (int)param_i_get(cfg.winlink.drive()), mport, fds[1]);
+    close(fds[1]);
+    if (S.modem < 0) {
+        close(fds[0]);
+        stop_modem();
+        snprintf(text, sizeof(text), "%s didn't start.", m->name);
+        event(text, text);
+        return false;
+    }
+    S.modem_out = fds[0];
+    fcntl(S.modem_out, F_SETFL, fcntl(S.modem_out, F_GETFL) | O_NONBLOCK);
+    S.partial_len = 0;
+    S.why[0]      = '\0';
+    S.why_bad     = false;
+    S.after_panic = false;
+
+    /* Pat: settings for this run in its environment. It reaches the
+     * modem through the tap, on the radio. xara keys the radio itself;
+     * for Mercury and ARDOP Pat does, when the modem asks. */
+    char env_call[48], env_grid[48], env_http[64], env_addr[64], env_bw[48], env_bwf[48], http_addr[32];
+    bool vara = !m->ardop;
+    bool pat_keys = m != &modems[MODEM_VARA];
+    char *extra[] = {
+        env_call, env_http, env_addr, env_bw,
+        vara ? "PAT_VARAHF_RIG=x6100" : "PAT_ARDOP_RIG=x6100",
+        vara ? (pat_keys ? "PAT_VARAHF_PTTCONTROL=true" : "PAT_VARAHF_PTTCONTROL=false") : "PAT_ARDOP_PTTCONTROL=true",
+        vara ? NULL : env_bwf,
+        "PAT_HAMLIB_RIGS_x6100_ADDRESS=127.0.0.1:4532",
+        "PAT_HAMLIB_RIGS_x6100_NETWORK=tcp",
+        valid_grid(grid) ? env_grid : NULL,
+    };
+
+    snprintf(http_addr, sizeof(http_addr), "%s:%d", addr, PAT_PORT);
+    snprintf(env_call, sizeof(env_call), "PAT_MYCALL=%s", S.mycall);
+    snprintf(env_grid, sizeof(env_grid), "PAT_LOCATOR=%s", grid);
+    snprintf(env_http, sizeof(env_http), "PAT_HTTPADDR=%s", http_addr);
+    if (vara) {
+        snprintf(env_addr, sizeof(env_addr), "PAT_VARAHF_ADDR=127.0.0.1:%d", m->port);
+        snprintf(env_bw, sizeof(env_bw), "PAT_VARAHF_BANDWIDTH=%d", bw_now());
+    } else {
+        /* Pat's ARDOP bandwidth: up to this ("2000MAX"), less if the
+         * other station wants */
+        snprintf(env_addr, sizeof(env_addr), "PAT_ARDOP_ADDR=127.0.0.1:%d", m->port);
+        snprintf(env_bw, sizeof(env_bw), "PAT_ARDOP_ARQBANDWIDTH_MAX=%d", bw_now());
+        snprintf(env_bwf, sizeof(env_bwf), "PAT_ARDOP_ARQBANDWIDTH_FORCED=false");
+    }
+
+    static const char *const drop[] = {"PAT_", NULL};
+    char                   **envp   = env_with(drop, extra, sizeof(extra) / sizeof(extra[0]));
+
+    if (!envp) {
+        stop_modem();
+        return false;
+    }
 
     char *pat_argv[] = {
         "pat",
@@ -793,13 +1091,13 @@ static bool start_modem(void) {
         "--event-log", DATA_DIR "/eventlog.json",
         "--forms",     DATA_DIR "/forms",
         "--prehooks",  DATA_DIR "/prehooks",
-        "--listen",    "varahf",
+        "--listen",    vara ? "varahf" : "ardop",
         "http",
         NULL,
     };
 
-    /* Listening for calls too ("--listen varahf"): peer-to-peer, and a
-     * gateway calling back. The web address comes from PAT_HTTPADDR. */
+    /* Listening for calls too ("--listen"): peer-to-peer, and a gateway
+     * calling back. The web address comes from PAT_HTTPADDR. */
     /* Its output kept, for why it stopped: what it says before its log
      * file is open (a bad config) goes only there. */
     int pat_out = open(PAT_OUT, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -825,10 +1123,11 @@ static bool start_modem(void) {
 
 static void stop_modem(void) {
     end_both();
-    if (S.xara_out >= 0) {
-        close(S.xara_out);
-        S.xara_out = -1;
+    if (S.modem_out >= 0) {
+        close(S.modem_out);
+        S.modem_out = -1;
     }
+    winlink_tap_stop();
     winlink_rig_stop(); /* unkeys */
     S.running = false;
     S.link    = LINK_IDLE;
@@ -886,7 +1185,7 @@ static void bw_cb(button_data_t *btn) {
     param_i_set(cfg.winlink.bw(), b);
     buttons_refresh(&btn_bw);
     restart_if_running();
-    voice_say_text_fmt("Bandwidth %d hertz", bw_hz[b]);
+    voice_say_text_fmt("Bandwidth %d hertz", bw_now());
 }
 
 static void network_cb(button_data_t *btn) {
@@ -940,7 +1239,29 @@ static void registered_cb(button_data_t *btn) {
     param_i_set(cfg.winlink.registered(), on);
     buttons_refresh(&btn_registered);
     restart_if_running();
-    voice_say_text_fmt(on ? "Registered speeds, for VARA licence holders" : "Free speeds");
+    voice_say_text_fmt(on ? "Registered speeds, for VARA licence holders%s" : "Free speeds%s",
+                       cur_modem() == &modems[MODEM_VARA] ? "" : ". Only for the VARA modem");
+}
+
+static void modem_cb(button_data_t *btn) {
+    (void)btn;
+    if (!can_change()) {
+        return;
+    }
+    int m = (param_i_get(cfg.winlink.modem()) + 1) % MODEM_COUNT;
+
+    param_i_set(cfg.winlink.modem(), m);
+    buttons_refresh(&btn_modem);
+    buttons_refresh(&btn_bw); /* ARDOP's bandwidths are its own */
+    restart_if_running();
+
+    static const char *const what[MODEM_COUNT] = {
+        [MODEM_VARA]    = "VARA HF, through the xara modem. Reaches VARA gateways.",
+        [MODEM_MERCURY] = "Mercury, the open source modem. Only gateways that run Mercury.",
+        [MODEM_ARDOP]   = "ARDOP. Reaches ARDOP gateways.",
+    };
+
+    voice_say_text_fmt("Modem %s Bandwidth %d hertz.", what[m], bw_now());
 }
 
 static void status_cb(button_data_t *btn) {
@@ -1014,9 +1335,10 @@ static void construct_cb(lv_obj_t *parent) {
     S.review   = -1;
     S.network  = false;
     S.running  = false;
-    S.xara     = -1;
-    S.pat      = -1;
-    S.xara_out = -1;
+    S.modem     = -1;
+    S.pat       = -1;
+    S.modem_out = -1;
+    S.m         = cur_modem();
 
     lv_group_add_obj(keyboard_group, dialog.obj);
     lv_obj_add_event_cb(dialog.obj, key_cb, LV_EVENT_KEY, NULL);

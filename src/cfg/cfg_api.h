@@ -312,6 +312,7 @@ typedef struct {
     ParamInt *(*bw)(void); /* p_winlink_bw */
     ParamInt *(*drive)(void); /* p_winlink_drive */
     ParamInt *(*registered)(void); /* p_winlink_registered */
+    ParamInt *(*modem)(void); /* p_winlink_modem */
 } cfg_winlink_refs_t;
 
 typedef struct {

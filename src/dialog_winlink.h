@@ -3,8 +3,8 @@
  *
  *  Xiegu X6100 LVGL GUI
  *
- *  Winlink window: runs the xara VARA HF modem and the Pat Winlink client
- *  on the radio. Pat is used from its web page, on a phone or computer
+ *  Winlink window: runs a modem (xara for VARA HF, Mercury or ardopcf for
+ *  ARDOP) and the Pat Winlink client on the radio. Pat is used from its web page, on a phone or computer
  *  on the same Wi-Fi once Network access is on. See dialog_winlink.c.
  */
 

@@ -67,3 +67,10 @@ add_executable(test_tx_level test_tx_level.cpp ${PROJECT_SOURCE_DIR}/src/tx_leve
 target_include_directories(test_tx_level PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(test_tx_level PRIVATE Catch2::Catch2WithMain)
 add_test(NAME test_tx_level COMMAND $<TARGET_FILE:test_tx_level> --colour-mode=ansi)
+
+# test_winlink_tap: the tap between the Winlink modem and its client
+# (src/winlink_tap.c, plain C and sockets), with a pretend modem and client.
+add_executable(test_winlink_tap test_winlink_tap.cpp ${PROJECT_SOURCE_DIR}/src/winlink_tap.c)
+target_include_directories(test_winlink_tap PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_winlink_tap PRIVATE Catch2::Catch2WithMain pthread)
+add_test(NAME test_winlink_tap COMMAND $<TARGET_FILE:test_winlink_tap> --colour-mode=ansi)

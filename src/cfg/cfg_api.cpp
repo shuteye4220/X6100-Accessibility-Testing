@@ -231,6 +231,7 @@ static ParamInt *cfg_js8_custom_hz(void) { return param_ref<ParamInt>(cfg_instan
 static ParamInt *cfg_winlink_bw(void) { return param_ref<ParamInt>(cfg_instance().p_winlink_bw); }
 static ParamInt *cfg_winlink_drive(void) { return param_ref<ParamInt>(cfg_instance().p_winlink_drive); }
 static ParamInt *cfg_winlink_registered(void) { return param_ref<ParamInt>(cfg_instance().p_winlink_registered); }
+static ParamInt *cfg_winlink_modem(void) { return param_ref<ParamInt>(cfg_instance().p_winlink_modem); }
 static ParamInt *cfg_theme(void) { return param_ref<ParamInt>(cfg_instance().p_theme); }
 static ParamInt *cfg_meter_color(void) { return param_ref<ParamInt>(cfg_instance().p_meter_color); }
 static ParamInt *cfg_ft8_info(void) { return param_ref<ParamInt>(cfg_instance().p_ft8_info); }
@@ -502,6 +503,7 @@ extern "C" const cfg_refs_t cfg = {
         .bw = &cfg_winlink_bw,
         .drive = &cfg_winlink_drive,
         .registered = &cfg_winlink_registered,
+        .modem = &cfg_winlink_modem,
     },
 };
 

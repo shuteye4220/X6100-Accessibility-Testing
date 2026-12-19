@@ -368,14 +368,19 @@ APP page 4, F3, or the hand-mic V/M. You hear "Channels window" and the selected
 
 ### Winlink
 
-APP page 4, F4, in test builds that carry the xara modem and Pat. It opens with "Winlink window. Stopped. Press Start." You read and write mail on Pat's web page, from a phone or computer on the same Wi-Fi.
+APP page 4, F4, in test builds that carry the modems and Pat. It opens with "Winlink window. Stopped. Press Start." You read and write mail on Pat's web page, from a phone or computer on the same Wi-Fi.
+
+There are three modems (page 2, F4). Both ends of a link need the same one, so pick a gateway that lists yours:
+- **VARA:** the xara modem, which speaks VARA HF. It reaches the many VARA gateways. Its author withdrew it in November 2026, so this is its last version, 0.1.0.
+- **Mercury:** an open-source modem from Rhizomatica. Only gateways that run Mercury answer. They're listed as VARA gateways, and their sysops often add the service code MERCURY to say so.
+- **ARDOP:** the open ARDOP protocol (ardopcf). Many gateways offer it. Bandwidths 500, 1000 and 2000. The newer ARDOP-Burst isn't here: so far it's only in Winlink's Windows programs.
 
 - **F1** is the page key: "Winlink page 1" and "page 2".
 - **F2 Start or Stop.** Start sets USB digital and at most 5 watts. Your callsign must be set first. Pat runs only while started.
-- **F3** sets the bandwidth: 500, 2300 or 2750.
-- **F4 Network** is off each time the window opens. When on, and Winlink is started (F2), Pat's page is at the radio's address, port 8080, and the window says the address. If Winlink stops, so does the page: "refused to connect" in the browser. **Anyone on that network can then use your Winlink account and key your radio**, so use it only on your own network.
+- **F3** sets the bandwidth: 500, 2300 or 2750 (ARDOP: 500, 1000 or 2000).
+- **F4 Network** is off each time the window opens. When on, and Winlink is started (F2), Pat's page is at the radio's address, port 8080, and the window says the address. If Winlink stops, so does the page: "refused to connect" in the browser. **Anyone on that network can then use your Winlink account and key your radio**, so use it only on your own network. Other programs on the network can also use the modem itself, one at a time, on its usual port (8300, ARDOP 8515). With Mercury and ARDOP only Pat keys the radio, so such a program can't transmit.
 - **F5 Status:** also the MFK press, and Speak here.
-- **Page 2:** F2 TX level, and F3 speeds "Registered" or "Free".
+- **Page 2:** F2 TX level, F3 speeds "Registered" or "Free" (VARA only), and F4 Modem: VARA, Mercury or ARDOP. Each press says what the modem reaches.
 
 To open Pat from a phone or computer:
 1. Connect the radio to your Wi-Fi.
@@ -386,7 +391,7 @@ To open Pat from a phone or computer:
 
 Pat stops when you press Stop or close the window, so leave the Winlink window open while you use it.
 
-You hear "Calling VE3XYZ", "Connected to VE3XYZ" and "Disconnected". Turning the MFK reads recent events, newest first.
+You hear "Calling VE3XYZ", "Connected to VE3XYZ" and "Disconnected". Turning the MFK reads recent events, newest first. If the modem stops by itself, you hear which one and its last words, for example "Mercury stopped, exit code 1. Its last words: ...".
 
 ## The radio's web page
 
