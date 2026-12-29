@@ -32,31 +32,59 @@ the PC. Only the radio's hardware is stood in for:
 
 ## What's on the air
 
-Digital traffic repeats every minute:
+Digital traffic, each repeating every minute (WSPR every two):
 
 - **FT8** on 14.074, 7.074, 3.573, 10.136, 18.100, 21.074, 24.915 and
   28.074: six stations in three QSOs (CQs, reports, RR73s).
 - **FT4** on 14.080 and 7.0475: two QSOs from CQ to 73 each minute.
+- **FT2** on 14.084 and 7.062: the FT4 QSOs at FT2's speed.
 - **JS8** (Normal) on 14.078, 7.078 and 3.578: a heartbeat, a CQ, an SNR
   query and its answer, and a three-frame directed message.
+- **PSK31** on 14.070 and 7.070 (on the receiver's 1000 Hz): a CQ, the
+  answer and a reply.
+- **Olivia** 32/1000 on 14.071 and 7.071 (centred on 1500 Hz): a CQ and
+  the answer.
+- **JTTY** on 14.090 and 21.090: a CQ on 1500 Hz, the answer on 1800, and
+  a reply.
+- **WSPR** on 14.0956, 7.0386 and 10.1387: three stations every even
+  minute.
 - **RTTY** (45.45 baud, 170 Hz) once a minute, from 5 s past: a CQ from
-  VE3SIM on 14.0858 (dial 14.085 USB, the RTTY app's default 800 Hz
+  VE3SIM on 14.0878 (dial 14.087 USB, the RTTY app's default 800 Hz
   centre) and a contest CQ from K1SIM on 7.0408 (dial 7.040).
+- **NAVTEX** on 518 and 4209.5 kHz: a weather forecast (ZCZC XE01) once a
+  minute.
+- **DSC** on 8414.5 and 2187.5 kHz: a routine call from a ship (316012345)
+  to a coast station (003160001) once a minute.
 
 Also: CW stations calling CQ on 14.0255, 14.0312, 7.030, 3.540 and 21.025
 (the CW decoder reads them); talkers on 14.205 and 14.230 (USB), 7.150,
 7.188 and 3.750 (LSB); a beacon carrier on 14.100; WWV on 5, 10 and 15 MHz
 (AM). Tuning off a station changes its pitch; the wrong sideband is silent.
 
-The FT8, FT4 and RTTY lines are in `sim/arm/mock/base_mock.c`. The JS8
-traffic is in `sim/tools/js8_traffic_gen.cpp`: the firmware's own JS8
-engine encodes it into `sim/arm/mock/js8_traffic.h`
-(`sim/tools/make-js8-traffic.sh` makes it again after a change).
+Where the traffic comes from:
 
-Not simulated: SSTV, WEFAX and SITOR-B stations, Wi-Fi, Bluetooth, GPS,
-USB CAT and BASE firmware upgrades. Programs the firmware starts itself
-(shell commands, Winlink's modems) don't run, so Winlink can't connect.
-Network CAT works with `--network`.
+- FT8, FT4, FT2 and RTTY: the scripts in `sim/arm/mock/base_mock.c`.
+- JS8: `sim/tools/js8_traffic_gen.cpp`; the firmware's own JS8 engine
+  encodes it into `sim/arm/mock/js8_traffic.h`
+  (`sim/tools/make-js8-traffic.sh`).
+- PSK31, Olivia, JTTY, WSPR, NAVTEX and DSC:
+  `sim/tools/digi_traffic_gen.c`. The firmware's own encoders make it
+  (and, for NAVTEX and DSC, which it only receives, the way its test
+  generators do); then the generator plays each transmission the way the
+  simulator does, with noise, into the firmware's own decoders, and writes
+  `sim/arm/mock/digi_traffic.h` only if every one decodes
+  (`sim/tools/make-digi-traffic.sh`).
+- `sim/tools/check-mock-traffic.sh` then runs the simulated BASE itself,
+  tuned as the apps tune it, and plays what its receiver hears into those
+  decoders.
+
+Run the two scripts again after changing the traffic, or when the
+firmware's encoders change.
+
+Not simulated: SSTV, WEFAX, SITOR-B (other than NAVTEX) and FST4W
+stations, Wi-Fi, Bluetooth, GPS, USB CAT and BASE firmware upgrades.
+Programs the firmware starts itself (shell commands, Winlink's modems)
+don't run, so Winlink can't connect. Network CAT works with `--network`.
 
 Works on Linux and on Windows 10 or 11 through WSL2.
 

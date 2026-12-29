@@ -17,8 +17,10 @@
  *  waterfall and S-meter have something to show, and PTT, ATU tuning and
  *  SWR scans behave plausibly.
  *
- *  The digital traffic repeats every minute: FT8, FT4 and JS8 stations
- *  working each other, a heartbeat, an RTTY CQ (see the scripts below).
+ *  The digital traffic repeats every minute: FT8, FT4, FT2 and JS8
+ *  stations working each other, an RTTY CQ (see the scripts below), and
+ *  PSK31, Olivia and JTTY QSOs, WSPR (every two minutes), a NAVTEX
+ *  forecast and a DSC call (digi_traffic.h).
  *
  *  It also makes the receiver audio the BASE would send to the codec,
  *  demodulated from the same signals for the mode, filter and RF gain set:
@@ -36,6 +38,7 @@
 
 #include "sim_base.h"
 #include "base_audio.h"
+#include "digi_traffic.h"
 #include "js8_traffic.h"
 
 #include <ft8lib/constants.h>
@@ -240,10 +243,13 @@ int x6100_sim_kill(pid_t pid, int sig) {
 _Static_assert(sizeof(((x6100_flow_t *)0)->samples) == MAX_SAMPLES * 2 * sizeof(uint16_t),
                "flow packet sample area size");
 
-typedef enum { SIG_FT8, SIG_FT4, SIG_JS8, SIG_RTTY, SIG_CW, SIG_SSB, SIG_WWV, SIG_CARRIER } sig_type_t;
+typedef enum {
+    SIG_FT8, SIG_FT4, SIG_FT2, SIG_JS8, SIG_RTTY, SIG_DIGI, SIG_CW, SIG_SSB, SIG_WWV, SIG_CARRIER
+} sig_type_t;
 
 /* The modes a band of several stations at audio offsets above the dial. */
-#define IS_DIGITAL(t) ((t) == SIG_FT8 || (t) == SIG_FT4 || (t) == SIG_JS8)
+#define IS_SLOTTED(t) ((t) == SIG_FT8 || (t) == SIG_FT4 || (t) == SIG_FT2 || (t) == SIG_JS8)
+#define IS_DIGITAL(t) (IS_SLOTTED(t) || (t) == SIG_DIGI)
 
 typedef struct {
     double      freq;       /* Hz, absolute (FT8, FT4, JS8: the dial; RTTY: centre) */
@@ -265,6 +271,9 @@ typedef struct {
     /* RTTY: the message as mark (1) and space (0), per half bit */
     uint8_t    *rtty_bits;
     int         rtty_n;
+
+    /* SIG_DIGI: its channel in digi_channels[] */
+    int         digi;
 } sim_signal_t;
 
 static sim_signal_t signals[] = {
@@ -277,13 +286,22 @@ static sim_signal_t signals[] = {
     { 14100000, SIG_CARRIER, 14, NULL, 6 },   /* NCDXF beacon slot */
     { 14080000, SIG_FT4, 20, NULL, 24 },
     { 14078000, SIG_JS8, 20, NULL, 25 },
-    { 14085800, SIG_RTTY, 26, "RYRYRY CQ CQ CQ DE VE3SIM VE3SIM PSE K", 26 },
+    { 14087800, SIG_RTTY, 26, "RYRYRY CQ CQ CQ DE VE3SIM VE3SIM PSE K", 26 },
+    { 14084000, SIG_FT2, 20, NULL, 31 },
+    { .freq = 14070000, .type = SIG_DIGI, .level_db = 20, .seed = 32, .digi = DIGI_CH_PSK31 },
+    { .freq = 14071000, .type = SIG_DIGI, .level_db = 20, .seed = 33, .digi = DIGI_CH_OLIVIA },
+    { .freq = 14090000, .type = SIG_DIGI, .level_db = 20, .seed = 34, .digi = DIGI_CH_JTTY },
+    { .freq = 14095600, .type = SIG_DIGI, .level_db = 20, .seed = 35, .digi = DIGI_CH_WSPR },
     /* 40 m */
     { 7074000, SIG_FT8, 26, NULL, 7 },
     { 7030000, SIG_CW, 28, "CQ CQ DE VA3SIM VA3SIM K", 8 },
     { 7047500, SIG_FT4, 22, NULL, 27 },
     { 7078000, SIG_JS8, 22, NULL, 28 },
     { 7040800, SIG_RTTY, 24, "CQ TEST DE K1SIM K1SIM TEST", 29 },
+    { 7062000, SIG_FT2, 20, NULL, 36 },
+    { .freq = 7070000, .type = SIG_DIGI, .level_db = 22, .seed = 37, .digi = DIGI_CH_PSK31 },
+    { .freq = 7071000, .type = SIG_DIGI, .level_db = 22, .seed = 38, .digi = DIGI_CH_OLIVIA },
+    { .freq = 7038600, .type = SIG_DIGI, .level_db = 20, .seed = 39, .digi = DIGI_CH_WSPR },
     { 7150000, SIG_SSB, 34, NULL, 9 },
     { 7188000, SIG_SSB, 22, NULL, 10 },
     /* 80 m */
@@ -299,6 +317,14 @@ static sim_signal_t signals[] = {
     { 28074000, SIG_FT8, 16, NULL, 18 },
     { 21025000, SIG_CW, 20, "CQ CQ DE VE7SIM K", 19 },
     { 28400000, SIG_SSB, 20, NULL, 20 },
+    { .freq = 21090000, .type = SIG_DIGI, .level_db = 18, .seed = 40, .digi = DIGI_CH_JTTY },
+    { .freq = 10138700, .type = SIG_DIGI, .level_db = 18, .seed = 41, .digi = DIGI_CH_WSPR },
+    /* NAVTEX (518 and 4209.5 kHz) and DSC (8414.5 and 2187.5 kHz): the
+     * dial 1 kHz below, USB, as their apps tune */
+    { .freq = 517000, .type = SIG_DIGI, .level_db = 26, .seed = 42, .digi = DIGI_CH_NAVTEX },
+    { .freq = 4208500, .type = SIG_DIGI, .level_db = 22, .seed = 43, .digi = DIGI_CH_NAVTEX },
+    { .freq = 8413500, .type = SIG_DIGI, .level_db = 24, .seed = 44, .digi = DIGI_CH_DSC },
+    { .freq = 2186500, .type = SIG_DIGI, .level_db = 24, .seed = 45, .digi = DIGI_CH_DSC },
     /* WWV */
     { 5000000, SIG_WWV, 36, NULL, 21 },
     { 10000000, SIG_WWV, 34, NULL, 22 },
@@ -404,7 +430,8 @@ static const char *ft8_script[6][2] = {
 };
 
 /* Four stations per FT4 frequency (7.5 s slots: eight a minute), two QSOs
- * from CQ to 73 each minute. */
+ * from CQ to 73 each minute. FT2 (3.75 s slots) sends the same, twice a
+ * minute. */
 static const char *ft4_script[4][4] = {
     /* even slots */
     { "CQ VE3SIM FN25",    "K1SIM VE3SIM -05",  "K1SIM VE3SIM RR73", "CQ VE3SIM FN25" },
@@ -424,15 +451,21 @@ typedef struct {
 
 static const dig_mode_t dig_ft8 = { FT8_SLOT_TIME, 0.5, FT8_SYMBOL_PERIOD, 6.25, FT8_NN, 6 };
 static const dig_mode_t dig_ft4 = { FT4_SLOT_TIME, 0.5, FT4_SYMBOL_PERIOD, 1.0 / FT4_SYMBOL_PERIOD, FT4_NN, 4 };
+static const dig_mode_t dig_ft2 = { 3.75, 0.5, 0.024, 1.0 / 0.024, FT4_NN, 4 }; /* FT4 at twice the speed */
 static const dig_mode_t dig_js8 = { 15.0, 0.5, 0.160, 6.25, JS8_NN, 0 };
 
 static const dig_mode_t *dig_mode(const sim_signal_t *s) {
-    return s->type == SIG_FT4 ? &dig_ft4 : (s->type == SIG_JS8 ? &dig_js8 : &dig_ft8);
+    switch (s->type) {
+    case SIG_FT4: return &dig_ft4;
+    case SIG_FT2: return &dig_ft2;
+    case SIG_JS8: return &dig_js8;
+    default:      return &dig_ft8;
+    }
 }
 
 /* Audio offset above the dial of FT8/FT4 station st on this frequency. */
 static double ft8_offset(const sim_signal_t *s, int st) {
-    double step = s->type == SIG_FT4 ? 450.0 : 410.0;
+    double step = s->type == SIG_FT4 ? 450.0 : (s->type == SIG_FT2 ? 300.0 : 410.0);
     return 300.0 + st * step + (s->seed * 37u + st * 13u) % 97u;
 }
 
@@ -443,7 +476,7 @@ static float ft8_level(const sim_signal_t *s, int st) {
 /* The tones FT8/FT4 station st sends in slot slot_n, or NULL if it is
  * listening (the first half of the stations in even slots, the rest odd). */
 static const uint8_t *ft8_tones(sim_signal_t *s, int st, long slot_n) {
-    const bool ft4  = s->type == SIG_FT4;
+    const bool ft4  = s->type == SIG_FT4 || s->type == SIG_FT2; /* FT2: FT4's tones */
     const int  half = dig_mode(s)->stations / 2;
 
     if ((slot_n & 1) != (st >= half)) return NULL;
@@ -663,8 +696,25 @@ static void add_signal(sim_signal_t *s, double center, double rate, double t0, f
         break;
     }
 
+    case SIG_DIGI: {
+        if (fabs(off + 1500.0) > HALF_SPAN) return;
+        const digi_channel_t *ch = &digi_channels[s->digi];
+        double                tc = fmod(t0, ch->cycle_s);
+        for (int k = 0; k < ch->count; k++) {
+            double f;
+            float  sa;
+            const digi_tx_t *x = &digi_txs[ch->first + k];
+            if (!digi_eval(x, tc, &f, &sa)) continue;
+            f += off;
+            float a = noise_amp * powf(10.0f, (s->level_db + x->level_db - 20.0f) / 20.0f) * sa;
+            add_tone(out, n, a, fmod(t0 * 2.0 * M_PI * f, 2.0 * M_PI), 2.0 * M_PI * f * dt);
+        }
+        break;
+    }
+
     case SIG_FT8:
     case SIG_FT4:
+    case SIG_FT2:
     case SIG_JS8: {
         /* The stations' real signals (8-FSK, FT4 4-FSK), at their audio
          * offsets above the dial, in their slots. */
@@ -892,8 +942,32 @@ static void rx_audio(bool tx, uint32_t dial, x6100_mode_t mode, uint32_t tone, d
             break;
         }
 
+        case SIG_DIGI: {
+            if (am || fm) break;
+            /* Looked up each quarter millisecond (NAVTEX and DSC send 100
+             * Bd; PSK31's envelope through a reversal is a cosine). */
+            const digi_channel_t *ch = &digi_channels[s->digi];
+            for (int k = 0; k < ch->count; k++) {
+                const digi_tx_t *x    = &digi_txs[ch->first + k];
+                double           af   = -1.0;
+                float            a    = 0.0f;
+                float            base = 0.05f * powf(10.0f, (s->level_db + x->level_db - 20.0f) / 20.0f);
+                double          *ph   = &s->aphase[8 + (ch->first + k) % 24];
+                for (int i = 0; i < AUDIO_N; i++) {
+                    if (i % 12 == 0) {
+                        double f;
+                        double tc = fmod(ta + i * AUDIO_DT, ch->cycle_s);
+                        af = digi_eval(x, tc, &f, &a) ? demod_freq(s->freq + f, dial, mode, tone) : -1.0;
+                    }
+                    if (af > 0.0 && af < 8000.0) add_sine(raw, i, base * a, ph, af);
+                }
+            }
+            break;
+        }
+
         case SIG_FT8:
         case SIG_FT4:
+        case SIG_FT2:
         case SIG_JS8: {
             if (am || fm) break;
             /* The tones looked up each millisecond (FT4's symbols are 48 ms):
