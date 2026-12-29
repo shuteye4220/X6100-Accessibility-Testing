@@ -13,6 +13,8 @@
 #include "scheduler.h"
 #include "voice_decoder.h"
 
+#include <string>
+
 extern "C" {
     #include "rtty.h"
     #include "styles.h"
@@ -286,6 +288,9 @@ void panel_add_tx_text(const char * text) {
 
     /* Own lines, own colour: sent text reads clearly against received. */
     scheduler_put((void(*)(void*))panel_tx_text_cb, (void*)esc, n + 1);
+    /* For the review cursor and "Read decoded", as sent by you. */
+    std::string said = std::string("\nYou: ") + text + "\n";
+    scheduler_put((void(*)(void*))voice_decoder_add_review, (void*)said.c_str(), said.size() + 1);
 }
 
 void panel_set_info(const char *text) {

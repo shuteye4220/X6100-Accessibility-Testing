@@ -23,6 +23,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,6 +41,12 @@ void voice_decoder_add(const char *text, bool cw);
 /* Kept for "Read decoded" and the review cursor, but not read aloud as it
  * comes (JS8's heartbeats; what an app announces in its own way). */
 void voice_decoder_add_review(const char *text);
+
+/* How received text is cut into phrases, for a mode whose text comes in
+ * slow blocks (Olivia: a few characters every 2 to 4 seconds, which are
+ * not pauses): a pause this long ends a phrase, and one of `chars` is read
+ * without waiting for a pause. 0, 0: as usual. */
+void voice_decoder_set_pace(uint32_t idle_ms, uint32_t chars);
 
 /* Speak the last received text, on request (even with voice mode off). */
 void voice_decoder_read_last();

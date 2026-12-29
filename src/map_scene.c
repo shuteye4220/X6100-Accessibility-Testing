@@ -13,6 +13,8 @@
 #include "keyboard.h"
 #include "msg.h"
 #include "styles.h"
+#include "voice.h"
+#include "voice_text.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -45,6 +47,28 @@ void map_scene_distance(const map_scene_t *sc, int i, char *buf, size_t size) {
     if (i < 0 || i >= scene_n || !scene_shown[i] || !js8_map_place(sc->my_call, sc->my_grid, &home)) return;
     double km = js8_map_distance_km(home.lat, home.lon, scene_pl[i].lat, scene_pl[i].lon);
     snprintf(buf, size, "  %.0f %s", sc->miles ? km * 0.621371 : km, sc->miles ? "mi" : "km");
+}
+
+void map_scene_say(const map_scene_t *sc, int i) {
+    js8_map_place_t home;
+    char            call[40], grid[32] = "", text[256];
+    int             len;
+
+    if (i < 0 || i >= (int)sc->n) return;
+    const map_scene_station_t *s = &sc->st[i];
+    voice_text_decoded(s->call, call, sizeof(call));
+    if (s->grid[0]) voice_text_decoded(s->grid, grid, sizeof(grid));
+    len = snprintf(text, sizeof(text), "%s%s%s", call, grid[0] ? ", " : "", grid);
+    if (s->cq) len += snprintf(text + len, sizeof(text) - len, ", calling C Q");
+    if (s->has_snr) len += snprintf(text + len, sizeof(text) - len, ", %s%d decibels", s->snr < 0 ? "minus " : "", abs(s->snr));
+    if (i < scene_n && scene_shown[i] && js8_map_place(sc->my_call, sc->my_grid, &home)) {
+        double km = js8_map_distance_km(home.lat, home.lon, scene_pl[i].lat, scene_pl[i].lon);
+        len += snprintf(text + len, sizeof(text) - len, ", %.0f %s, bearing %.0f", sc->miles ? km * 0.621371 : km,
+                        sc->miles ? "miles" : "kilometers",
+                        js8_map_bearing_deg(home.lat, home.lon, scene_pl[i].lat, scene_pl[i].lon));
+    }
+    if (s->extra[0]) snprintf(text + len, sizeof(text) - len, ", %s", s->extra);
+    voice_say_text_fmt("%s", text);
 }
 
 /* A status line, top right at `y`, on a dark box; returns where the next

@@ -11,3 +11,6 @@
 #include "dialog.h"
 
 extern dialog_t *dialog_olivia;
+
+/* "Speak here": the band, the variant, whether the receiver has locked. */
+void dialog_olivia_say_status(void);

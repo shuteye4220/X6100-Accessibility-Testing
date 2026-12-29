@@ -62,6 +62,10 @@ void voice_say_memory();
 /* Speak signals: the strongest signals in the spectrum shown, where they
  * are from the frequency you are on, and how far over the noise. */
 void voice_say_signals();
+/* The same for an app with a spectrum of its own, in audio: `db`, n bins
+ * of `df` Hz from `bin0_hz` up. Said as audio frequencies, with the one
+ * the app is on named as such. */
+void voice_say_audio_signals(const float *db, int n, float bin0_hz, float df, int on_hz);
 
 /* An on-screen pop-up message (msg.c) as it is shown. Spoken only if no
  * announcement was asked for around the time it was made (the code that
@@ -83,6 +87,14 @@ void voice_silence();
  * the modem's transmissions (winlink_rig.c), which speech would get into.
  * Any thread; returns once the speech has stopped (at most 300 ms). */
 void voice_hold(bool on);
+/* While on, nothing is said anywhere, not even into Bluetooth headphones:
+ * for a microphone that is listening for a command (voice_cmd.c), which
+ * would hear it. Apart from voice_hold(): a transmission's end must not end
+ * this. UI thread; returns once the speech has stopped. */
+void voice_pause(bool on);
+/* True while speech is held and has nowhere else to go (Bluetooth
+ * headphones): what would be said now should wait. */
+bool voice_is_held();
 
 /* How many announcements have been asked for (said or not): a caller can
  * tell whether something it ran spoke. */

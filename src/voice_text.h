@@ -115,6 +115,14 @@ void   voice_text_number(float value, int decimals, char *out, size_t n);
 void   voice_text_grid(const char *grid, char *out, size_t n);
 void   voice_text_coord(double deg, bool latitude, char *out, size_t n);
 void   voice_text_decoded(const char *text, char *out, size_t n);
+/* Numbers of 7 digits or more (a ship's MMSI, '?' for a digit that was
+ * lost) digit by digit, not as "two hundred and forty seven million". */
+void   voice_text_spaced(const char *text, char *out, size_t n);
+
+/* Where a part of at most `max` characters of `text` that starts at `from`
+ * ends, to read a long text a part at a time: at a sentence or line end if
+ * there is one in its second half, else between words. */
+size_t voice_text_part_end(const char *text, size_t from, size_t max);
 
 #ifdef __cplusplus
 }

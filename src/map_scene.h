@@ -85,6 +85,10 @@ void map_scene_draw(const map_scene_t *sc, bool force);
  * first or the last. -1 if none is shown. */
 int map_scene_step(const map_scene_t *sc, int sel, int dir);
 
+/* Says station i of the map as last drawn: its call, grid, report, distance
+ * and bearing, as the line at the bottom shows them. */
+void map_scene_say(const map_scene_t *sc, int i);
+
 /* How far a station is from you, km (by grid, else by callsign); false if
  * either place isn't known. For the apps' "DX" (the farthest heard). */
 bool map_scene_km(const char *my_call, const char *my_grid, const char *call, const char *grid, double *km);

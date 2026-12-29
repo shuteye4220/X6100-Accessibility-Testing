@@ -369,7 +369,7 @@ static void say_row(uint16_t row) {
                 snprintf(extra + len, sizeof(extra) - len, ", %i kilometers", cd->dist);
             }
         }
-        voice_say_text_fmt("%s, %i decibels%s", cd->text, cd->meta.local_snr, extra);
+        voice_say_text_fmt("%s, %i decibels%s", cd->say[0] ? cd->say : cd->text, cd->meta.local_snr, extra);
         break;
     }
     case CELL_TX_MSG:

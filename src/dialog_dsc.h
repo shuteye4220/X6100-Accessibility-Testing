@@ -17,6 +17,9 @@ extern "C" {
 
 extern dialog_t *dialog_dsc;
 
+/* "Speak here": the channel and the calls, or the call that is open. */
+void dialog_dsc_say_status(void);
+
 /* Microphone UP (dir < 0) / DOWN (dir > 0) while DSC is open: previous /
  * next channel of the frequency list.  false: not handled (DSC closed). */
 bool dialog_dsc_mic_step(int dir);

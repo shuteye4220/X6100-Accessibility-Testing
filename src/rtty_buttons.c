@@ -23,6 +23,7 @@
 #include "digi_qso.h"
 #include "digi_qso_menu.h"
 #include "digi_text.h"
+#include "digi_voice.h"
 #include "qso_log.h"
 #include "radio.h"
 #include "rtty.h"
@@ -39,6 +40,7 @@ static void note_filter(void)
 }
 
 static digi_next_t next_state;          /* where the QSO is, for Next */
+static bool        tx_stopped;          /* this transmission was cut short, for speech */
 
 /* ---- QSO menu and log ------------------------------------------------ */
 
@@ -115,6 +117,7 @@ static void send_macro(int idx)
 static button_data_t btn_rtty_p2 = {
     .type  = BTN_TEXT,
     .label = "(RTTY 2:2)",
+    .voice = "Teletype page 2",
     .press = button_next_page_cb,
     .hold  = button_prev_page_cb,
 };
@@ -419,6 +422,7 @@ buttons_page_t buttons_page_rtty_2 = {
 
 void rtty_buttons_stop(void)
 {
+    tx_stopped = rtty_tx_is_on();
     rtty_tx_stop();
     digi_qso_menu_tx_stopped();
     rtty_refresh_macro_labels();
@@ -443,7 +447,18 @@ static void sql_timer_cb(lv_timer_t *t)
 {
     qso_log_band_t band = qso_log_freq_to_band((uint64_t)cparam_i_get(cfg.cur.fg_freq()));
 
+    /* The end of a transmission, said once the transmitter is off. */
+    static bool was_tx;
+    bool        tx = rtty_tx_is_on();
+
     (void)t;
+    if (was_tx && !tx) {
+        digi_voice_tx_over(tx_stopped);
+    }
+    if (!tx) {
+        tx_stopped = false;
+    }
+    was_tx = tx;
     /* the VFO is free here: a new band gets a new header in the file */
     if (band != text_band) {
         text_band = band;

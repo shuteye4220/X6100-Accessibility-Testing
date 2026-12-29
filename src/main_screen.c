@@ -221,6 +221,30 @@ static void say_here() {
         dialog_sstv_say_status();
         return;
     }
+    if (dialog_type_is_run(dialog_olivia)) {
+        dialog_olivia_say_status();
+        return;
+    }
+    if (dialog_type_is_run(dialog_psk)) {
+        dialog_psk_say_status();
+        return;
+    }
+    if (dialog_type_is_run(dialog_jtty)) {
+        dialog_jtty_say_status();
+        return;
+    }
+    if (dialog_type_is_run(dialog_wspr)) {
+        dialog_wspr_say_status();
+        return;
+    }
+    if (dialog_type_is_run(dialog_navtex)) {
+        dialog_navtex_say_status();
+        return;
+    }
+    if (dialog_type_is_run(dialog_dsc)) {
+        dialog_dsc_say_status();
+        return;
+    }
     if (dialog_say_focused()) {
         return;
     }
@@ -259,7 +283,7 @@ void main_screen_start_app(press_action_t app_action) {
         case ACTION_APP_RTTY:
             rtty_macros_load();
             rtty_refresh_macro_labels();
-            buttons_load_page(&buttons_page_rtty);
+            buttons_load_page_quiet(&buttons_page_rtty);    /* said below */
             rtty_set_state(RTTY_RX);
             spectrum_refresh_overlay();     /* RTTY markers on */
             panel_update_visibility(true);
@@ -313,8 +337,8 @@ void main_screen_start_app(press_action_t app_action) {
         /* The apps on their way in: each one's case below its name */
         /* WSPR */
         case ACTION_APP_WSPR:
+            // The window says itself, with its band (dialog_wspr.c).
             dialog_construct(dialog_wspr, obj);
-            voice_say_text_fmt("WSPR window");
             break;
 
         /* JS8 */
@@ -325,14 +349,14 @@ void main_screen_start_app(press_action_t app_action) {
 
         /* PSK31 */
         case ACTION_APP_PSK:
+            // The window says itself, with its band (digi_voice.h).
             dialog_construct(dialog_psk, obj);
-            voice_say_text_fmt("PSK31 window");
             break;
 
         /* Olivia */
         case ACTION_APP_OLIVIA:
+            // The window says itself, with its band (digi_voice.h).
             dialog_construct(dialog_olivia, obj);
-            voice_say_text_fmt("Olivia window");
             break;
 
         /* WeFax */
@@ -343,8 +367,8 @@ void main_screen_start_app(press_action_t app_action) {
 
         /* NavTex */
         case ACTION_APP_NAVTEX:
+            // The window says itself, with its frequency (dialog_navtex.c).
             dialog_construct(dialog_navtex, obj);
-            voice_say_text_fmt("NAVTEX window");
             break;
 
         /* SSTV */
@@ -355,14 +379,14 @@ void main_screen_start_app(press_action_t app_action) {
 
         /* JTTY */
         case ACTION_APP_JTTY:
+            // The window says itself, with its band (digi_voice.h).
             dialog_construct(dialog_jtty, obj);
-            voice_say_text_fmt("JTTY window");
             break;
 
         /* DSC */
         case ACTION_APP_DSC:
+            // The window says itself, with its frequency (dialog_dsc.c).
             dialog_construct(dialog_dsc, obj);
-            voice_say_text_fmt("DSC window");
             break;
 
         default:
@@ -432,7 +456,11 @@ void main_screen_action(press_action_t action) {
             break;
 
         case ACTION_VOICE_SIGNALS:
-            voice_say_signals();
+            if (dialog_type_is_run(dialog_psk)) {
+                dialog_psk_say_signals();
+            } else {
+                voice_say_signals();
+            }
             break;
 
         case ACTION_STEP_UP:

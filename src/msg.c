@@ -38,6 +38,7 @@ typedef struct {
     enum msg_type_t type;
     uint16_t        dur;
     uint32_t        created; /* lv_tick_get() when the message was made */
+    bool            quiet;   /* never read aloud */
 } delayed_message_t;
 
 static void fade_out_timer_cb(lv_timer_t *t) {
@@ -65,7 +66,9 @@ static void msg_show_timer(lv_timer_t *t) {
     lv_obj_move_foreground(container);
 
     /* Spoken when shown, unless the code that showed it also spoke. */
-    voice_say_popup(msg->text, msg->created);
+    if (!msg->quiet) {
+        voice_say_popup(msg->text, msg->created);
+    }
 
     lv_anim_set_values(&fade, lv_obj_get_style_opa(obj, 0), LV_OPA_COVER);
     fade_run = true;
@@ -102,13 +105,14 @@ uint32_t msg_count(void) {
     return __atomic_load_n(&created_count, __ATOMIC_RELAXED);
 }
 
-static void create_msg(const char * fmt, enum msg_type_t type, uint16_t dur, va_list args) {
+static void create_msg(const char * fmt, enum msg_type_t type, uint16_t dur, bool quiet, va_list args) {
     __atomic_add_fetch(&created_count, 1, __ATOMIC_RELAXED);
     delayed_message_t * msg = (delayed_message_t *) malloc(sizeof(delayed_message_t));
     vsnprintf(msg->text, sizeof(msg->text), fmt, args);
     msg->created = lv_tick_get();
     msg->type = type;
     msg->dur = dur;
+    msg->quiet = quiet;
     event_send(obj, EVENT_MSG_UPDATE, (void*)msg);
 }
 
@@ -149,20 +153,27 @@ lv_obj_t * msg_init(lv_obj_t *base) {
 void msg_update_text_fmt(const char * fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    create_msg(fmt, MSG_UPDATE, DURATION, args);
+    create_msg(fmt, MSG_UPDATE, DURATION, false, args);
+    va_end(args);
+}
+
+void msg_update_text_quiet_fmt(const char * fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    create_msg(fmt, MSG_UPDATE, DURATION, true, args);
     va_end(args);
 }
 
 void msg_schedule_text_fmt(const char * fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    create_msg(fmt, MSG_SCHEDULE, DURATION, args);
+    create_msg(fmt, MSG_SCHEDULE, DURATION, false, args);
     va_end(args);
 }
 
 void msg_schedule_long_text_fmt(const char * fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    create_msg(fmt, MSG_SCHEDULE, DURATION_LONG, args);
+    create_msg(fmt, MSG_SCHEDULE, DURATION_LONG, false, args);
     va_end(args);
 }

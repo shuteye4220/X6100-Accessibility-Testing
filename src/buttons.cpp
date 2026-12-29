@@ -360,6 +360,7 @@ static button_data_t btn_rtty_p1 = {
     .label = "(RTTY 1:2)",
     .press = button_next_page_cb,
     .hold  = button_prev_page_cb,
+    .voice = "Teletype page 1",
 };
 static button_data_t btn_rtty_rate = {
     .type  = BTN_TEXT,

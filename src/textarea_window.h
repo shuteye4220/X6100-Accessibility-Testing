@@ -17,6 +17,9 @@ typedef bool (*textarea_window_cb_t)(void);
 
 lv_obj_t * textarea_window_open(textarea_window_cb_t ok_cb, textarea_window_cb_t cancel_cb);
 lv_obj_t * textarea_window_open_w_label(textarea_window_cb_t ok_cb, textarea_window_cb_t cancel_cb, const char * text);
+/* Says the window's label and what is in the field: for a caller that fills
+ * the field in after textarea_window_open_w_label(), which says the label. */
+void textarea_window_say_label(void);
 void textarea_window_close();
 
 const char* textarea_window_get();

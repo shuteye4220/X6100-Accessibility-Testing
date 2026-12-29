@@ -25,6 +25,10 @@
 #include "app_info.h"
 #include "app_radio.h"  /* 1KO125: radio set up while open */
 #include "spectrum.h"
+#include "digi_voice.h"
+#include "voice.h"
+#include "voice_decoder.h"
+#include "voice_text.h"
 #include "cfg/cfg_api.h"
 
 #include <dirent.h>
@@ -103,6 +107,8 @@ static button_data_t btn_scan, btn_scan_wait;
 static void scan_poll(void);
 static void scan_stop(const char *why);
 static bool scan_running(void);
+static void say_opening(void);
+static bool nav_mode;                /* bulletins, not all text */
 static void wait_release(void);
 static void scan_audio(const float *samples, size_t n);
 static void scan_q_cb(int c, int quality, void *user);
@@ -157,15 +163,58 @@ static char text_buf[NAVTEX_TEXT_MAX];
 static size_t text_len = 0;
 static bool follow_tail = true;
 
+/* Speech */
+static bool opening = false;                /* the window says itself at the end */
+static digi_voice_pager_t reader;           /* the bulletin or saved message open */
+static int say_line = 0;                    /* live text: lines back from the newest */
+
+/* The line of the live text say_line back from the newest, as the MFK goes
+ * through it. */
+static void say_live_line(int dir)
+{
+    char   line[256];
+    size_t end = text_len;
+
+    say_line += dir;
+    if (say_line < 0) {
+        say_line = 0;
+        voice_say_text_fmt("Newest text");
+        return;
+    }
+    for (int i = 0;; i++) {
+        while (end > 0 && text_buf[end - 1] == '\n')       /* no blank lines */
+            end--;
+        size_t st = end;
+        while (st > 0 && text_buf[st - 1] != '\n')
+            st--;
+        if (end == 0) {                                     /* past the oldest */
+            say_line = i > 0 ? i - 1 : 0;
+            voice_say_text_fmt(i > 0 ? "Oldest text" : "No text yet");
+            return;
+        }
+        if (i == say_line) {
+            size_t n = end - st < sizeof(line) - 1 ? end - st : sizeof(line) - 1;
+
+            memcpy(line, text_buf + st, n);
+            line[n] = '\0';
+            voice_say_text_fmt("%s", line);
+            return;
+        }
+        end = st;
+    }
+}
+
 static button_data_t btn_page = {
     .type = BTN_TEXT,
     .label = "(SITORB 1:2)",
+    .voice = "SITOR B page 1",
     .press = sitor_page2_cb
 };
 
 static button_data_t btn_page2 = {
     .type = BTN_TEXT,
     .label = "(SITORB 2:2)",
+    .voice = "SITOR B page 2",
     .press = sitor_page1_cb
 };
 
@@ -599,6 +648,18 @@ static void ui_timer_cb(lv_timer_t *timer)
         return;
 
     append_text(local, n);
+    {
+        char said[NAVTEX_PENDING_MAX + 1];
+
+        memcpy(said, local, n);
+        said[n] = '\0';
+        /* Read as it comes while it is what is on the screen; in NAVTEX mode
+         * each bulletin is announced when it is complete (nav_done_cb()). */
+        if (!nav_mode && !browser_open && !scan_running())
+            voice_decoder_add(said, false);
+        else
+            voice_decoder_add_review(said);
+    }
 
     /* text_buf has static lifetime, like the stock RTTY panel buffer */
     live_label_update();
@@ -635,6 +696,9 @@ static void text_size_cb(Subject *subj, void *user_data)
 
 static void construct_cb(lv_obj_t *parent)
 {
+    opening = true;
+    say_line = 0;
+    voice_decoder_clear();
     app_radio_begin();      /* 1KO125: USB-D locked, zoom 4x, DSP off while open */
     spectrum_set_markers(915, 1085);   /* tuning markers: 1000 Hz -/+ 85 Hz */
     pthread_mutex_lock(&text_mutex);
@@ -706,10 +770,13 @@ static void construct_cb(lv_obj_t *parent)
     scan_resume = false;    /* the first Scan from the lowest frequency */
 
     ui_timer = lv_timer_create(ui_timer_cb, NAVTEX_UI_TIMER_MS, NULL);
+    opening = false;
+    say_opening();
 }
 
 static void destruct_cb(void)
 {
+    digi_voice_pager_set(&reader, NULL);
     scan_stop(NULL);
     app_radio_end();        /* 1KO125: mode, zoom and DSP of before */
     if (text_size_obs) {
@@ -805,6 +872,7 @@ static void key_cb(lv_event_t *e)
             lv_coord_t y = lv_obj_get_scroll_y(scroll);
             follow_tail = false;
             lv_obj_scroll_to_y(scroll, y - NAVTEX_SCROLL_STEP, LV_ANIM_OFF);
+            say_live_line(1);
             break;
         }
 
@@ -821,6 +889,7 @@ static void key_cb(lv_event_t *e)
                 follow_tail = true;
                 lv_obj_scroll_to_y(scroll, LV_COORD_MAX, LV_ANIM_OFF);
             }
+            say_live_line(-1);
             break;
         }
 
@@ -856,6 +925,9 @@ static void clear_cb(button_data_t *data)
 
     if (scroll)
         lv_obj_scroll_to_y(scroll, 0, LV_ANIM_OFF);
+    say_line = 0;
+    voice_decoder_clear();
+    voice_say_text_fmt("Text cleared");
 }
 
 
@@ -1261,6 +1333,17 @@ static void wait_release(void)
         lv_indev_wait_release(indev);
 }
 
+/* The message's own words, a part per step of the MFK. */
+static void view_read_key_cb(lv_event_t *e)
+{
+    uint32_t key = *((uint32_t *)lv_event_get_param(e));
+
+    if (key == LV_KEY_RIGHT || key == LV_KEY_DOWN)
+        digi_voice_pager_say(&reader, 1, NULL);
+    else if (key == LV_KEY_LEFT || key == LV_KEY_UP)
+        digi_voice_pager_say(&reader, -1, NULL);
+}
+
 static void view_pressed_cb(lv_event_t *e)
 {
     (void)e;
@@ -1337,6 +1420,7 @@ static void view_open(int index)
     lv_obj_set_style_text_font(view_label, navtex_font(), 0);
     lv_obj_set_style_text_color(view_label, lv_color_white(), 0);
     lv_obj_set_style_text_line_space(view_label, 0, 0);
+    digi_voice_pager_set(&reader, text);    /* before view_set_window() cuts it */
     view_text = text;
     view_len = strlen(text);
     view_start = 0;
@@ -1347,6 +1431,7 @@ static void view_open(int index)
     else
         lv_label_set_text_static(view_label, "(empty file)");
 
+    lv_obj_add_event_cb(view_scroll, view_read_key_cb, LV_EVENT_KEY, NULL);
     lv_obj_add_event_cb(view_scroll, view_key_cb, LV_EVENT_KEY, NULL);
     lv_obj_add_event_cb(view_scroll, key_cb, LV_EVENT_KEY, NULL);   /* VOL */
     lv_obj_add_event_cb(view_scroll, view_pressed_cb, LV_EVENT_PRESSED, NULL);
@@ -1359,6 +1444,12 @@ static void view_open(int index)
     focus_obj(view_scroll);
     view_index = index;
     browser_buttons();
+    {
+        char title[64];
+
+        snprintf(title, sizeof(title), "Message %d of %d", index + 1, (int)browser_file_count);
+        digi_voice_pager_say(&reader, 1, title);
+    }
 
     fprintf(stderr, "NAVTEX BROWSER: opened %s\n", browser_files[index].name);
 }
@@ -1457,8 +1548,10 @@ static void browser_close(bool restore_focus)
         }
     }
 
-    if (restore_focus && was_open)
-        buttons_load_page(&btn_page_2);     /* where Sitor-B Browser is */
+    if (restore_focus && was_open) {
+        buttons_load_page_quiet(&btn_page_2);   /* where Sitor-B Browser is */
+        voice_say_text_fmt("Browser closed");
+    }
 }
 
 static void browser_cb(button_data_t *data)
@@ -1515,6 +1608,7 @@ static void br_delete_cb(button_data_t *data)
         return;
     }
     fprintf(stderr, "NAVTEX BROWSER: deleted %s\n", path);
+    voice_say_text_fmt("Deleted");
 
     /* out of the list, without reading the folder again */
     free(browser_files[index].name);
@@ -1542,3 +1636,52 @@ static void br_delete_cb(button_data_t *data)
 #include "dialog_navtex_bul.inc"
 #include "dialog_navtex_freq.inc"
 #include "dialog_navtex_scan.inc"
+
+/* ------------------------------------------------------------------ */
+/* Speech: the window, Speak here                                      */
+/* ------------------------------------------------------------------ */
+
+/* "NAVTEX, 518.0 kilohertz, MF international (English)" */
+static void say_where(char *out, size_t size)
+{
+    char k[16];
+    int row = nf_current_row();
+
+    nf_fmt_khz(k, sizeof(k), nf_channel_hz());
+    snprintf(out, size, "%s kilohertz%s%s", k, row >= 0 ? ", " : "", row >= 0 ? nf_freqs[row].band : "");
+}
+
+static void say_opening(void)
+{
+    char where[80], text[200];
+
+    say_where(where, sizeof(where));
+    if (nav_mode)
+        snprintf(text, sizeof(text), "NAVTEX window. %s. %d bulletin%s", where, nav_count, nav_count == 1 ? "" : "s");
+    else
+        snprintf(text, sizeof(text), "NAVTEX window, SITOR B text. %s", where);
+    voice_silence();                    /* the key page's name may have begun */
+    buttons_say_window(text);
+}
+
+void dialog_navtex_say_status(void)
+{
+    char where[80], title[96] = "", text[400];
+    const char *doing;
+
+    say_where(where, sizeof(where));
+    if (scan_running()) doing = "Scanning";
+    else if (nav_receiving) doing = "Receiving a bulletin";
+    else doing = "Listening";
+    if (nav_mode && nav_count > 0) {
+        char card[88];
+
+        nav_title(nav_items[nav_sel], card, sizeof(card));
+        snprintf(title, sizeof(title), " On %s.", card);
+    }
+    if (nav_mode)
+        snprintf(text, sizeof(text), "NAVTEX, %s. %s. %d bulletins.%s", where, doing, nav_count, title);
+    else
+        snprintf(text, sizeof(text), "SITOR B text, %s. %s.", where, doing);
+    voice_say_requested(text);
+}

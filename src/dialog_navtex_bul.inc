@@ -77,6 +77,8 @@ static nav_item_t *nav_open_it = NULL;      /* the one open in nav_detail */
 static nb_bulletin_t nav_open_b;            /* its whole text, read from its file */
 static nb_bulletin_t nav_tmp_b;             /* a stored copy read for a merge */
 static bool nav_receiving = false;          /* a bulletin is being received */
+static bool nav_closing = false;            /* what was coming in ends with the window */
+static void nav_title(const nav_item_t *b, char *dst, size_t sz);
 
 static lv_obj_t *nav_frame = NULL;
 static lv_obj_t *nav_list = NULL;
@@ -104,11 +106,11 @@ static void nav_back_cb(button_data_t *d);
 static void nav_newer_cb(button_data_t *d);
 static void nav_older_cb(button_data_t *d);
 
-static button_data_t btn_nav_p1    = { .type = BTN_TEXT, .label = "(NAVTEX 1:2)", .press = nav_page2_cb };
+static button_data_t btn_nav_p1    = { .type = BTN_TEXT, .label = "(NAVTEX 1:2)", .voice = "NAVTEX page 1", .press = nav_page2_cb };
 static button_data_t btn_nav_mode  = { .type = BTN_TEXT, .label = "Mode:\nNAVTEX", .press = mode_cb };
 static button_data_t btn_nav_open  = { .type = BTN_TEXT, .label = "Open", .press = nav_open_cb };
 static button_data_t btn_nav_del   = { .type = BTN_TEXT, .label = "Delete", .press = nav_delete_cb };
-static button_data_t btn_nav_p2    = { .type = BTN_TEXT, .label = "(NAVTEX 2:2)", .press = nav_page1_cb };
+static button_data_t btn_nav_p2    = { .type = BTN_TEXT, .label = "(NAVTEX 2:2)", .voice = "NAVTEX page 2", .press = nav_page1_cb };
 static button_data_t btn_nav_pd    = { .type = BTN_TEXT, .label = "(Bulletin)", .press = NULL };
 static button_data_t btn_nav_back  = { .type = BTN_TEXT, .label = "Back", .press = nav_back_cb };
 static button_data_t btn_nav_newer = { .type = BTN_TEXT, .label = "Newer", .press = nav_newer_cb };
@@ -255,6 +257,11 @@ static void nav_done_cb(const nb_bulletin_t *b, void *user)
         else
             msg_update_text_fmt("NAVTEX %c%c%02d - %s", b->b1 ? b->b1 : '?', b->b2 ? b->b2 : '?',
                                 b->num >= 0 ? b->num : 99, b->b2 ? nb_subject_name(b->b2) : "start lost");
+    }
+    if (nav_mode && !nav_closing) {
+        char title[96];
+        nav_title(it, title, sizeof(title));
+        voice_say_text_fmt("New bulletin. %s. %s", title, it->t1);
     }
 
 shown:
@@ -530,6 +537,53 @@ static void nav_draw_card(lv_draw_ctx_t *ctx, const nav_item_t *b, lv_coord_t x1
     nav_text(ctx, &sony_18, NB_C_SUB, x, y2 - 24, px - x - 10, LV_TEXT_ALIGN_LEFT, info);
 }
 
+/* ---- speech ----------------------------------------------------------------------------- */
+
+/* "M A 64, Navigational warning" / "SITOR-B message" */
+static void nav_title(const nav_item_t *b, char *dst, size_t sz)
+{
+    if (b->sitor) { snprintf(dst, sz, "SITOR B message"); return; }
+    char n[8] = "";
+    if (b->num >= 0) snprintf(n, sizeof(n), " %d", b->num);
+    if (b->b1 && b->b2) snprintf(dst, sz, "%c %c%s, %s", b->b1, b->b2, n, nav_subject(b, ""));
+    else snprintf(dst, sz, "%s%s", nav_subject(b, "Start lost"), n);
+}
+
+/* the selected card, as it is drawn */
+static void nav_say_card(const char *before)
+{
+    if (nav_count == 0) {
+        voice_say_text_fmt("%s%sNo bulletins yet", before ? before : "", before ? ". " : "");
+        return;
+    }
+    const nav_item_t *b = nav_items[nav_sel];
+    const char *level;
+    uint32_t color;
+    char title[96], ts[24];
+    nav_title(b, title, sizeof(title));
+    nav_time(b->last_rx, ts, sizeof(ts));
+    nav_level(b, &level, &color);
+    voice_say_text_fmt("%s%s%s. %s %s%s%s. %s, %d percent%s. %s. %d of %d", before ? before : "",
+                       before ? ". " : "", title, b->t1[0] ? b->t1 : "No text", b->t2,
+                       b->st[0] ? ". From " : "", b->st,
+                       b->level == NB_LEVEL_OK ? "Good copy" : b->level == NB_LEVEL_DAMAGED ? "Damaged" : "Unreadable",
+                       b->quality, b->lost_tail ? ", end lost" : "", ts, nav_sel + 1, nav_count);
+}
+
+/* the bulletin open: its header, then the first part of its text */
+static void nav_say_detail(void)
+{
+    if (!nav_open_it) return;
+    const nav_item_t *b = nav_open_it;
+    char title[96], head[256];
+    nav_title(b, title, sizeof(title));
+    snprintf(head, sizeof(head), "%s%s%s%s%s. %d percent%s%s", title, b->st[0] ? ", from " : "", b->st,
+             b->dtg[0] ? ", " : "", b->dtg, b->quality, b->lost_head ? ", start lost" : "",
+             b->lost_tail ? ", end lost" : "");
+    digi_voice_pager_set(&reader, nav_open_b.text);
+    digi_voice_pager_say(&reader, 1, head);
+}
+
 /* ---- the grid ------------------------------------------------------------------------- */
 
 static int nav_cells(void)
@@ -691,6 +745,7 @@ static void nav_show_detail(void)
     if (lv_obj_get_group(nav_list)) lv_group_remove_obj(nav_list);
     focus_obj(nav_body);
     buttons_load_page(&nav_page_detail);
+    nav_say_detail();
 }
 
 static void nav_show_list(void)
@@ -708,7 +763,7 @@ static void nav_show_list(void)
     nav_fix_top();
     lv_obj_invalidate(nav_list);
     focus_obj(nav_list);
-    buttons_load_page(&nav_page_1);
+    buttons_load_page_quiet(&nav_page_1);
 }
 
 /* ---- keys ------------------------------------------------------------------------------ */
@@ -723,10 +778,12 @@ static bool nav_key(uint32_t key)
         lv_coord_t room = dir > 0 ? lv_obj_get_scroll_bottom(nav_body) : lv_obj_get_scroll_y(nav_body);
         lv_coord_t step = room < NB_SCROLL_PX ? room : NB_SCROLL_PX;
         if (step > 0) lv_obj_scroll_by(nav_body, 0, -dir * step, LV_ANIM_OFF);
+        digi_voice_pager_say(&reader, dir, NULL);
     } else if (nav_count > 0) {
         nav_sel += dir;
         nav_fix_top();
         lv_obj_invalidate(nav_list);
+        nav_say_card(NULL);
     }
     return true;
 }
@@ -740,7 +797,7 @@ static void nav_list_pressed_cb(lv_event_t *e)
 static void nav_body_pressed_cb(lv_event_t *e)
 {
     (void)e;
-    if (nav_mode && nav_detail) nav_show_list();
+    if (nav_mode && nav_detail) nav_back_cb(NULL);
 }
 
 /* ---- button callbacks ----------------------------------------------------------------- */
@@ -748,12 +805,15 @@ static void nav_body_pressed_cb(lv_event_t *e)
 static void nav_page2_cb(button_data_t *d) { (void)d; buttons_load_page(&nav_page_2); }
 static void nav_page1_cb(button_data_t *d) { (void)d; buttons_load_page(&nav_page_1); }
 static void nav_open_cb(button_data_t *d) { (void)d; nav_show_detail(); }
-static void nav_back_cb(button_data_t *d) { (void)d; nav_show_list(); }
+static void nav_back_cb(button_data_t *d) { (void)d; nav_show_list(); nav_say_card("Bulletins"); }
 
 static void nav_step(int dir)
 {
     int n = nav_sel + dir;
-    if (n < 0 || n >= nav_count) return;
+    if (n < 0 || n >= nav_count) {
+        voice_say_text_fmt(dir < 0 ? "This is the newest" : "This is the oldest");
+        return;
+    }
     nav_sel = n;
     nav_show_detail();
 }
@@ -781,6 +841,7 @@ static void nav_delete_cb(button_data_t *d)
         nav_show_detail();
     } else {
         nav_show_list();
+        nav_say_card("Deleted");
     }
 }
 
@@ -826,7 +887,7 @@ static void nav_apply_mode(void)
             lv_obj_update_layout(scroll);
             lv_obj_scroll_to_y(scroll, LV_COORD_MAX, LV_ANIM_OFF);
         }
-        buttons_load_page(&btn_page_1);
+        buttons_load_page_quiet(&btn_page_1);
     }
 }
 
@@ -836,6 +897,8 @@ static void mode_cb(button_data_t *data)
     nav_mode = !nav_mode;
     nav_mode_save();
     nav_apply_mode();
+    if (nav_mode) nav_say_card("NAVTEX bulletins");
+    else voice_say_text_fmt("SITOR B, all text as it comes");
 }
 
 /* ---- life cycle (called from dialog_navtex.c) ------------------------------------------- */
@@ -940,7 +1003,9 @@ static void nav_flush(void)
 
 static void nav_destruct(void)
 {
+    nav_closing = true;
     nav_flush();
+    nav_closing = false;
     if (nav_list && lv_obj_get_group(nav_list)) lv_group_remove_obj(nav_list);
     if (nav_body && lv_obj_get_group(nav_body)) lv_group_remove_obj(nav_body);
     if (nav_frame) lv_obj_del(nav_frame);

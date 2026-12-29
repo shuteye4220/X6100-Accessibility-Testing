@@ -18,6 +18,8 @@
 #include "dialog_dsc.h"
 #include "lock_manager.h"
 #include "voice.h"
+#include "digi_voice.h"
+#include "voice_text.h"
 #include "dsc/dsc_decoder.h"
 #include "dsc/dsc_format.h"
 #include "dsc/dsc_ships.h"
@@ -189,13 +191,13 @@ static void tune_cb(button_data_t *d);
 static char freq_label[24] = "Freq.";
 static char size_label[24] = "View Size\nSmall";
 
-static button_data_t btn_p1      = { .type = BTN_TEXT, .label = "(DSC 1:2)", .press = page2_cb };
+static button_data_t btn_p1      = { .type = BTN_TEXT, .label = "(DSC 1:2)", .voice = "D S C page 1", .press = page2_cb };
 static button_data_t btn_freq    = { .type = BTN_TEXT, .label = freq_label, .press = freq_cb };
 static button_data_t btn_size    = { .type = BTN_TEXT, .label = size_label, .press = size_cb };
 static button_data_t btn_details = { .type = BTN_TEXT, .label = "Details", .press = details_cb };
 static button_data_t btn_browser = { .type = BTN_TEXT, .label = "Calls\nBrowser", .press = browser_cb };
 
-static button_data_t btn_p2      = { .type = BTN_TEXT, .label = "(DSC 2:2)", .press = page1_cb };
+static button_data_t btn_p2      = { .type = BTN_TEXT, .label = "(DSC 2:2)", .voice = "D S C page 2", .press = page1_cb };
 static button_data_t btn_clear   = { .type = BTN_TEXT, .label = "Clear\nList", .press = clear_cb };
 static void filter_cb(button_data_t *d);
 static char filter_label[24] = "Show all\ncalls";
@@ -1301,6 +1303,135 @@ static void d_qr(lv_draw_ctx_t *ctx, lv_coord_t x, lv_coord_t y, int n, int m)
     }
 }
 
+/* ---- speech ------------------------------------------------------------------ */
+
+static digi_voice_pager_t reader;       /* the call open in Details */
+static dsc_call_t *detail_call(void);
+static int detail_count(void);
+
+static const char *cat_spoken(const dsc_call_t *c)
+{
+    switch (c->info.cat) {
+    case DSC_CAT_ROUTINE:  return "Routine";
+    case DSC_CAT_SAFETY:   return "Safety";
+    case DSC_CAT_URGENCY:  return "Urgency";
+    case DSC_CAT_DISTRESS: return c->info.self_cancel ? "Distress cancelled" : "Distress";
+    case DSC_CAT_SELFTEST: return "Self test";
+    default:               return "Unknown kind";
+    }
+}
+
+/* "Safety, not verified. MSC ANNA to Olympia Radio. Test. 14:02 UTC" */
+static void call_short(const dsc_call_t *c, char *dst, size_t sz)
+{
+    char raw[360], when[16];
+    struct tm tm;
+    const char *nf = name_of(c->info.from_id), *nt = name_of(c->info.to_id);
+
+    gmtime_r(&c->utc, &tm);
+    strftime(when, sizeof(when), "%H:%M", &tm);
+    snprintf(raw, sizeof(raw), "%s%s. %s to %s. %s%s%s UTC", cat_spoken(c), c->info.ecc_ok ? "" : ", not verified",
+             nf ? nf : c->info.from_id, nt ? nt : c->info.to_id, c->info.tc1_name, c->info.tc1_name[0] ? ". " : "",
+             when);
+    voice_text_spaced(raw, dst, sz);
+}
+
+/* the call selected in the list */
+static void say_list(const char *before)
+{
+    const dsc_call_t *c = live_at(list_sel);
+    char text[440];
+
+    if (!c) {
+        voice_say_text_fmt("%s%s%s", before ? before : "", before ? ". " : "",
+                           ncalls ? "No calls pass the filter" : "No calls yet");
+        return;
+    }
+    call_short(c, text, sizeof(text));
+    voice_say_text_fmt("%s%s%s. %d of %d", before ? before : "", before ? ". " : "", text, list_sel + 1,
+                       live_count());
+}
+
+/* the call open in Details: what it means, then its fields; the MFK steps
+ * through calls, so a second Speak here goes on reading (say_status) */
+static void say_detail(void)
+{
+    const dsc_call_t *c = detail_call();
+    char raw[1800], text[2400], head[48];
+    size_t n;
+
+    if (!c) return;
+    explain_call(c, raw, sizeof(raw) / 2);
+    n = strlen(raw);
+    if (!c->info.ecc_ok) n += (size_t)snprintf(raw + n, sizeof(raw) - n, " Not verified: the error check failed.");
+    n += (size_t)snprintf(raw + n, sizeof(raw) - n, "\n");
+    for (int i = 0; i < c->info.nfields && n < sizeof(raw) - DSC_KEY_LEN - DSC_VAL_LEN - 8; ++i)
+        n += (size_t)snprintf(raw + n, sizeof(raw) - n, "%s: %s.\n", c->info.fields[i].key, c->info.fields[i].val);
+    voice_text_spaced(raw, text, sizeof(text));
+    snprintf(head, sizeof(head), "Call %d of %d", detail_idx + 1, detail_count());
+    digi_voice_pager_set(&reader, text);
+    digi_voice_pager_say(&reader, 1, head);
+}
+
+/* a call has come in; a distress or urgency call cuts other speech short */
+static void say_new_call(const dsc_call_t *c)
+{
+    char text[480];
+
+    if (c->info.cat == DSC_CAT_DISTRESS || c->info.cat == DSC_CAT_URGENCY) {
+        char raw[400];
+
+        explain_call(c, raw, sizeof(raw));
+        voice_text_spaced(raw, text, sizeof(text));
+        voice_silence();
+        voice_say_text_fmt("%s%s", c->info.ecc_ok ? "" : "Not verified. ", text);
+    } else if (call_shown(c)) {
+        call_short(c, text, sizeof(text));
+        voice_say_text_fmt("New call. %s", text);
+    }
+}
+
+/* "2187.5 kilohertz, distress" */
+static void say_where(char *dst, size_t sz)
+{
+    char k[16];
+    int row = freq_current_row(), h = row;
+
+    fmt_khz(k, sizeof(k), channel_hz());
+    while (h > 0 && !freq_is_head(h)) h--;
+    snprintf(dst, sz, "%s kilohertz%s", k,
+             row < 0 ? "" : dsc_freqs[h].kind == SEC_DISTRESS ? ", distress channel" : ", D S C channel");
+}
+
+static void say_opening(void)
+{
+    char where[64], text[128];
+
+    say_where(where, sizeof(where));
+    snprintf(text, sizeof(text), "D S C window. %s. %d call%s", where, live_count(), live_count() == 1 ? "" : "s");
+    voice_silence();                    /* the key page's name may have begun */
+    buttons_say_window(text);
+}
+
+void dialog_dsc_say_status(void)
+{
+    char where[64], call[440] = "", text[511];
+    const dsc_call_t *c = live_at(list_sel);
+
+    if (view == V_DETAIL) {             /* the rest of the open call, then again */
+        voice_silence();
+        voice_sure();                   /* asked for: also with Voice mode off */
+        if (reader.text && !reader.text[reader.end]) say_detail();
+        else digi_voice_pager_say(&reader, 1, NULL);
+        return;
+    }
+    say_where(where, sizeof(where));
+    if (c) call_short(c, call, sizeof(call));
+    snprintf(text, sizeof(text), "D S C, listening on %s. %d call%s.%s%s", where, live_count(),
+             live_count() == 1 ? "" : "s", c ? " On " : "", call);
+    voice_say_requested(text);
+}
+
 static dsc_call_t *detail_call(void)
 {
     if (detail_src == SRC_LIVE) return live_at(detail_idx);
@@ -1559,6 +1690,7 @@ static void freq_tune_row(int index)
     /* the section a channel belongs to is the nearest heading above it */
     int h = index;
     while (h > 0 && !freq_is_head(h)) h--;
+    voice_delay_say_text_fmt("%s, %s kilohertz", dsc_freqs[h].kind == SEC_DISTRESS ? "Distress" : "D S C", k);
     /* update, not schedule: stepping fast replaces the text instead of queueing */
     msg_update_text_fmt("%s %s kHz", dsc_freqs[h].kind == SEC_DISTRESS ? "DISTRESS" : "DSC", k);
 }
@@ -1668,7 +1800,7 @@ static void show_view(view_t v)
         list_fix_top();
         lv_obj_invalidate(list_obj);
         focus_obj(list_obj);
-        buttons_load_page(&page_list_1);
+        buttons_load_page_quiet(&page_list_1);
         break;
 
     case V_DETAIL:
@@ -1676,6 +1808,7 @@ static void show_view(view_t v)
         lv_obj_invalidate(detail_obj);
         focus_obj(detail_obj);
         buttons_load_page(&page_detail);
+        say_detail();
         break;
 
     case V_BROWSER:
@@ -1833,6 +1966,7 @@ static void add_call(const dsc_message_t *m, time_t utc, int32_t hz)
         msg_schedule_text_fmt("DSC DISTRESS from %s%s", c->info.from_id, unv);
     else if (c->info.cat == DSC_CAT_URGENCY)
         msg_schedule_text_fmt("DSC URGENCY from %s%s", c->info.from_id, unv);
+    say_new_call(c);
 }
 
 static void ui_timer_cb(lv_timer_t *t)
@@ -1879,6 +2013,7 @@ bool dialog_dsc_vm_toggle(void)
     if (!dialog.run) return false;
     app_info_close();
     show_view(view == V_FREQ ? V_LIST : V_FREQ);
+    if (view == V_LIST) say_list("List closed");
     return true;
 }
 
@@ -1946,16 +2081,21 @@ static void back_cb(button_data_t *d)
     if (view == V_DETAIL && detail_src == SRC_BROWSER) { show_view(V_BROWSER); return; }
     if (view == V_BROWSER) browser_free();
     show_view(V_LIST);
+    say_list("Calls");
 }
 
 static void detail_step(int dir)
 {
     int n = detail_count(), i = detail_idx + dir;
-    if (i < 0 || i >= n) return;
+    if (i < 0 || i >= n) {
+        voice_say_text_fmt(dir < 0 ? "This is the newest" : "This is the oldest");
+        return;
+    }
     detail_idx = i;
     if (detail_src == SRC_LIVE) { list_sel = i; list_fix_top(); }
     else if (browser_obj) ui_list_select(browser_obj, i);
     lv_obj_invalidate(detail_obj);
+    say_detail();
 }
 
 static void prev_cb(button_data_t *d) { (void)d; detail_step(-1); }
@@ -2002,6 +2142,7 @@ static void delete_cb(button_data_t *d)
         if (detail_src == SRC_LIVE) { list_sel = detail_idx; list_fix_top(); }
         else if (browser_obj) { ui_list_set_count(browser_obj, nbcalls); ui_list_select(browser_obj, detail_idx); }
         lv_obj_invalidate(detail_obj);
+        say_detail();
     } else if (view == V_BROWSER && browser_obj) {
         int i = ui_list_get_selected(browser_obj);
         if (i < 0) return;
@@ -2056,6 +2197,7 @@ static void key_cb(lv_event_t *e)
         else return;
         list_fix_top();
         lv_obj_invalidate(list_obj);
+        say_list(NULL);
     } else if (view == V_DETAIL) {
         if (key == LV_KEY_LEFT) detail_step(-1);
         else if (key == LV_KEY_RIGHT) detail_step(1);
@@ -2138,12 +2280,14 @@ static void construct_cb(lv_obj_t *parent)
     view = V_LIST;
     show_view(V_LIST);
 
+    say_opening();
     ui_timer = lv_timer_create(ui_timer_cb, DSC_UI_TIMER_MS, NULL);
     fprintf(stderr, "DSC: started\n");
 }
 
 static void destruct_cb(void)
 {
+    digi_voice_pager_set(&reader, NULL);
     app_radio_end();        /* 1KO125: mode, zoom and DSP of before */
     spectrum_clear_markers();
     app_info_abort();

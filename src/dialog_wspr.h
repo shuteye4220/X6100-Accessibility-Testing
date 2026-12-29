@@ -11,3 +11,6 @@
 #include "dialog.h"
 
 extern dialog_t *dialog_wspr;
+
+/* "Speak here": the band, the beacon, and what has been heard. */
+void dialog_wspr_say_status(void);

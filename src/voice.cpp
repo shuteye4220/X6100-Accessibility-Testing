@@ -61,6 +61,8 @@ static std::atomic<bool> stop_requested{false};
 /* voice_hold(): set from any thread while the modem transmits, when
  * speech would go out on the air. Nothing is said meanwhile. */
 static std::atomic<bool> held{false};
+/* voice_pause() */
+static std::atomic<bool> paused{false};
 
 /* Speech going only into Bluetooth headphones - listening on, or Speech
  * to Bluetooth (voice_bt.c) - never reaches the radio's audio, which the
@@ -74,7 +76,7 @@ static bool off_air_now(void) {
 }
 
 static bool should_stop(void) {
-    return stop_requested || (held && !speaking_off_air);
+    return stop_requested || paused || (held && !speaking_off_air);
 }
 
 static char                         buf[VOICE_TEXT_MAX + 1];
@@ -236,7 +238,7 @@ bool voice_enable() {
 
     /* Into headphones only, nothing reaches the radio's audio: neither
      * the transmitter nor the recorder hears it. */
-    if ((held || recorder_is_on()) && !off_air_now()) {
+    if (paused || ((held || recorder_is_on()) && !off_air_now())) {
         return false;
     }
 
@@ -521,7 +523,7 @@ static void say_on_demand(const std::string &text) {
     have_request      = true;
     request_count++;
 
-    if ((recorder_is_on() || on_air() || held) && !off_air_now()) {
+    if (paused || ((recorder_is_on() || on_air() || held) && !off_air_now())) {
         return;
     }
 
@@ -577,14 +579,28 @@ void voice_silence() {
     voice_stop_current();
 }
 
-void voice_hold(bool on) {
-    held = on;
-
-    /* Speech in progress stops within an audio chunk; wait for it to
-     * hand the audio path back (at most 300 ms). */
-    for (int i = 0; on && run && i < 60; i++) {
+/* Speech in progress stops within an audio chunk; wait for it to hand the
+ * audio path back (at most 300 ms). */
+static void wait_quiet() {
+    for (int i = 0; run && i < 60; i++) {
         usleep(5000);
     }
+}
+
+void voice_hold(bool on) {
+    held = on;
+    if (on) {
+        wait_quiet();
+    }
+}
+void voice_pause(bool on) {
+    paused = on;
+    if (on) {
+        wait_quiet();
+    }
+}
+bool voice_is_held() {
+    return paused || (held && !off_air_now());
 }
 
 /* VFO, band, frequency, mode, filter, power, split and lock. */
@@ -797,6 +813,38 @@ void voice_say_signals() {
         signals.push_back({(int32_t)f, p.above_db});
     }
     say_on_demand(voice::signals_text(signals, total, cfg.cur.fg_freq()->get(), span));
+}
+
+void voice_say_audio_signals(const float *db, int n, float bin0_hz, float df, int on_hz) {
+    if (!db || n <= 0 || df <= 0.0f) {
+        say_on_demand("No spectrum yet.");
+        return;
+    }
+
+    /* A PSK31 signal is about 60 hertz wide: peaks closer are one. */
+    static const float same_hz = 60.0f;
+
+    int total = 0;
+
+    std::vector<voice::SignalPeak> peaks =
+        voice::find_peaks(db, n, SIGNALS_ABOVE_DB, std::max(1, (int)(same_hz / df)), 5, &total);
+
+    if (peaks.empty()) {
+        say_on_demand("No signals over the noise.");
+        return;
+    }
+
+    std::string text = total > (int)peaks.size()
+                           ? std::to_string(peaks.size()) + " strongest of " + std::to_string(total) + " signals."
+                           : std::to_string(total) + (total == 1 ? " signal." : " signals.");
+
+    for (const voice::SignalPeak &p : peaks) {
+        int hz = (int)std::lround(bin0_hz + p.bin * df);
+
+        text += " " + std::to_string(hz) + " hertz, " + std::to_string((int)std::lround(p.above_db)) + " decibels";
+        text += std::abs(hz - on_hz) <= same_hz / 2 ? ", you are on it." : ".";
+    }
+    say_on_demand(text);
 }
 
 /***** Pop-up messages *****/

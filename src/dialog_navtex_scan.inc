@@ -145,6 +145,7 @@ static void scan_wait_cb(button_data_t *d)
     scan_wait = (scan_wait + 1) % SCAN_WAITS;
     scan_wait_update();
     scan_wait_save();
+    voice_delay_say_text_fmt("Wait %u milliseconds on each frequency", (unsigned)scan_wait_ms[scan_wait]);
     msg_update_text_fmt("Wait %u ms", (unsigned)scan_wait_ms[scan_wait]);
 }
 
@@ -317,7 +318,9 @@ static bool scan_step(void)
     reset_decoder();
     scan_synced = false;
     scan_unsynced = false;
+    scan_tuning = true;
     nf_tune_row(row);                       /* USB-D, dial, its name on the screen */
+    scan_tuning = false;
     scan_dial = cparam_i_get(cfg.cur.fg_freq());
     scan_state = SCAN_SETTLE;
     scan_since = lv_tick_get();
@@ -332,6 +335,7 @@ static void scan_start(void)
         scan_hz = 0;                        /* from the lowest frequency */
     if (!scan_step())
         return;
+    voice_say_text_fmt("Scanning");
     scan_set_button();
 }
 
@@ -402,7 +406,7 @@ static void scan_poll(void)
                 if (ok && (tone >= SCAN_TONE_DB || (one >= SCAN_ONE_DB && tone >= 0.0f))) {
                     scan_state = SCAN_CONFIRM;
                     scan_since = lv_tick_get();
-                    msg_update_text_fmt("Awaiting lock at %s kHz", k);
+                    msg_update_text_quiet_fmt("Awaiting lock at %s kHz", k);
                 } else if (!scan_step()) {
                     scan_stop("No frequency in the list");
                     scan_resume = false;
@@ -424,6 +428,7 @@ static void scan_poll(void)
                 scan_stop(NULL);
                 scan_resume = true;         /* the next Scan goes on from here */
                 msg_update_text_fmt("SITOR-B signal on %s kHz", k);
+                voice_say_text_fmt("Signal found on %s kilohertz", k);
                 break;
             }
             /* a lost lock: on only if it does not come back */

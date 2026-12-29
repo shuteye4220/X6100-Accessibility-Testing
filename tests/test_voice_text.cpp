@@ -187,3 +187,46 @@ TEST_CASE("signals are said with their offset", "[voice][signals]") {
           "2 strongest of 5 signals. 14. 0 74 point 1, on frequency, 30 decibels over the noise. "
           "14. 0 73 point 5, 500 hertz below, 12 decibels over the noise.");
 }
+
+TEST_CASE("ship numbers are said digit by digit", "[voice][text][dsc]") {
+    char out[128];
+
+    voice_text_spaced("247123400 calls 002371000, on 2187.5 kHz", out, sizeof(out));
+    CHECK(std::string(out) == "2 4 7 1 2 3 4 0 0 calls 0 0 2 3 7 1 0 0 0, on 2187.5 kHz");
+    voice_text_spaced("2534??000", out, sizeof(out));
+    CHECK(std::string(out) == "2 5 3 4 ? ? 0 0 0");
+    voice_text_spaced("", out, sizeof(out));
+    CHECK(std::string(out).empty());
+    char small[6];
+    voice_text_spaced("247123400", small, sizeof(small));
+    CHECK(strlen(small) < sizeof(small));
+}
+
+TEST_CASE("a long text is cut at sentences, then words", "[voice][text]") {
+    const char *t = "One two three. Four five six seven eight nine ten";
+
+    CHECK(voice_text_part_end(t, 0, 20) == 15);         /* after "three. " */
+    CHECK(voice_text_part_end(t, 15, 20) == 35);        /* between words */
+    CHECK(voice_text_part_end(t, 35, 20) == strlen(t)); /* what is left */
+    /* always moves on, whatever the text */
+    std::string solid(500, 'A');
+    size_t      at = 0;
+    int         parts = 0;
+    while (solid[at]) {
+        size_t end = voice_text_part_end(solid.c_str(), at, 100);
+        REQUIRE(end > at);
+        REQUIRE(end - at <= 100);
+        at = end;
+        parts++;
+    }
+    CHECK(parts == 5);
+}
+
+TEST_CASE("labels of the digital modes", "[voice][text]") {
+    char out[64];
+
+    voice_text_label("TX pwr:\n500 mW", out, sizeof(out));
+    CHECK(std::string(out) == "TX pwr, 500 milliwatts");
+    voice_text_label("SQL off\nlvl 12", out, sizeof(out));
+    CHECK(std::string(out) == "squelch off level 12");
+}

@@ -12,6 +12,7 @@
 #include "textarea_window.h"
 #include "styles.h"
 #include "voice.h"
+#include "voice_text.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -401,7 +402,25 @@ lv_obj_t * textarea_window_open(textarea_window_cb_t ok, textarea_window_cb_t ca
 lv_obj_t *textarea_window_open_w_label(textarea_window_cb_t ok_cb, textarea_window_cb_t cancel_cb, const char *text) {
     lv_obj_t * obj = textarea_window_open(ok_cb, cancel_cb);
     lv_label_set_text(label, text);
+    textarea_window_say_label();
     return obj;
+}
+
+void textarea_window_say_label(void) {
+    char        name[64];
+    const char *val = text ? lv_textarea_get_text(text) : "";
+
+    if (!label) {
+        return;
+    }
+    voice_text_label(lv_label_get_text(label), name, sizeof(name));
+    /* The key or list item that opened the window may still be speaking. */
+    voice_silence();
+    if (val && *val) {
+        voice_say_text_fmt("%s, edit: %s", name, val);
+    } else {
+        voice_say_text_fmt("%s, edit", name);
+    }
 }
 
 void textarea_window_close() {

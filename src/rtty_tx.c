@@ -657,7 +657,10 @@ static void open_text_window_cb(lv_timer_t *t) {
     lv_textarea_set_max_length(textarea_window_text(), INPUT_MAX_LEN);
     if (macro_edit_idx >= 0) {
         rtty_macro_t *m = rtty_macro_get(macro_edit_idx);
-        if (m) textarea_window_set(m->text);
+        if (m) {
+            textarea_window_set(m->text);
+            textarea_window_say_label();
+        }
     }
 }
 
@@ -770,5 +773,6 @@ void rtty_qso_open_dx_input(void) {
         /* a copy: the window may write through the pointer it gets */
         snprintf(buf, sizeof(buf), "%s", digi_qso_dx());
         textarea_window_set(buf);
+        textarea_window_say_label();
     }
 }

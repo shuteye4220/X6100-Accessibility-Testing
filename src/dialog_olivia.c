@@ -64,6 +64,10 @@
 #include "digi_log.h"
 #include "digi_qso_menu.h"
 #include "digi_text.h"
+#include "digi_voice.h"
+#include "voice.h"
+#include "voice_decoder.h"
+#include "voice_text.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -211,6 +215,17 @@ static bool        input_active = false;
 static int         edit_idx = -1;      /* macro being edited, -1 = new */
 static char        edit_name[OLIVIA_MACRO_NAME_LEN];
 static digi_next_t next_state;          /* where the QSO is, for Next */
+
+/* Speech. Text comes a block at a time, 3 to 5 characters every 1 to 2 s:
+ * that is not a pause (voice_decoder_set_pace()). */
+#define SAY_IDLE_MS     5000
+#define SAY_CHARS       40
+/* A lock found again this soon is the same station fading. */
+#define SAY_LOCK_MS     20000
+
+static bool        tx_stopped = false;      /* this transmission was cut short */
+static bool        said_lock = false;
+static uint32_t    lock_seen = 0;           /* lv_tick: last seen locked */
 
 /* ---- Buttons ---------------------------------------------------------- */
 
@@ -478,6 +493,7 @@ static void rx_text_ui(void *data)
 
     snprintf(before, sizeof(before), "%s", digi_qso_dx());
     digi_text_rx(s);
+    voice_decoder_add(s, false);
 
     for (; *s; s++) {
         txt_put(*s, false);
@@ -513,6 +529,11 @@ static void tx_echo_cb(const char *text)
     n = strlen(p);
     while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r'))
         n--;
+
+    /* For the review cursor and "Read decoded", as sent by you. */
+    voice_decoder_add_review("\nYou: ");
+    voice_decoder_add_review(p);
+    voice_decoder_add_review("\n");
 
     if (txt[txt_head].len > 0)
         txt_new_line(true);
@@ -779,6 +800,9 @@ static void band_msg(uint32_t f)
 {
     char region_s[16] = "";
 
+    if (alive)                  /* opening, the window says it itself */
+        digi_voice_band(olivia_bands[cur_band].label, (int32_t)f);
+
     /* where the channel depends on the region, say which one it is */
     if (itu_region_differs(olivia_bands[cur_band].dial))
         snprintf(region_s, sizeof(region_s), " (Region %d)", region);
@@ -1002,6 +1026,59 @@ static const char *rst_label_getter(void)
     return buf;
 }
 
+/* The receiver has found a station: text follows some seconds later. */
+static void say_lock(bool locked)
+{
+    if (locked) {
+        if (!said_lock) {
+            said_lock = true;
+            voice_say_text_fmt("Signal locked");
+        }
+        lock_seen = lv_tick_get();
+    } else if (said_lock && lv_tick_elaps(lock_seen) > SAY_LOCK_MS) {
+        said_lock = false;
+    }
+}
+
+void dialog_olivia_say_status(void)
+{
+    char        where[112], variant[40], rx[96], next[48], text[400];
+    const char *dx = digi_qso_dx();
+    char        dx_s[48] = "";
+
+    digi_voice_where(where, sizeof(where), olivia_bands[cur_band < 0 ? 0 : cur_band].label,
+                     cparam_i_get(cfg.cur.fg_freq()));
+    digi_voice_variant(olivia_tx_mode_name(olivia_tx_get_mode()), variant, sizeof(variant));
+    if (olivia_tx_is_on()) {
+        snprintf(rx, sizeof(rx), "Transmitting");
+    } else if (!olivia_app_is_active()) {
+        snprintf(rx, sizeof(rx), "Receiver off");
+    } else if (olivia_app_locked()) {
+        int err = (int)lroundf(olivia_app_freq_error());
+
+        if (err)
+            snprintf(rx, sizeof(rx), "Signal locked, quality %u percent, %d hertz %s",
+                     (unsigned)olivia_app_quality(), abs(err), err > 0 ? "above" : "below");
+        else
+            snprintf(rx, sizeof(rx), "Signal locked, quality %u percent",
+                     (unsigned)olivia_app_quality());
+    } else {
+        /* as the Status key's label: about 3 is noise */
+        snprintf(rx, sizeof(rx), "Searching, %s",
+                 olivia_app_best_score() >= 4.0f ? "a signal may be there" : "no signal found");
+    }
+    if (dx && *dx) {
+        char call[32];
+
+        voice_text_decoded(dx, call, sizeof(call));
+        snprintf(dx_s, sizeof(dx_s), " Station %s.", call);
+    }
+    voice_text_label(next_label_getter(), next, sizeof(next));
+    snprintf(text, sizeof(text), "Olivia, %s. %s. Center %u hertz. %s.%s F1, %s.", variant, where,
+             (unsigned)olivia_tx_get_center(), rx, dx_s, next);
+    voice_say_requested(text);
+}
+
 static void status_timer_cb(lv_timer_t *t)
 {
     static bool was_tx;
@@ -1013,8 +1090,12 @@ static void status_timer_cb(lv_timer_t *t)
     if (was_tx && !tx) {
         tx_end_ms = get_time();
         rebuild_rx();
+        digi_voice_tx_over(tx_stopped);
     }
+    if (!tx)
+        tx_stopped = false;
     was_tx = tx;
+    say_lock(!tx && olivia_app_is_active() && olivia_app_locked());
     refresh_btn(&btn_status);
     refresh_btn(&btn_next);
 }
@@ -1072,6 +1153,7 @@ static void textarea_set_copy(const char *text)
 
     snprintf(buf, sizeof(buf), "%s", text ? text : "");
     textarea_window_set(buf);
+    textarea_window_say_label();
 }
 
 static bool input_cancel_cb(void)
@@ -1190,6 +1272,7 @@ static void stop_press_cb(button_data_t *b)
 {
     (void)b;
     if (olivia_tx_is_on()) {
+        tx_stopped = true;
         olivia_tx_stop();
         msg_update_text_fmt("#FFFFFF Olivia: stopping after this block");
         digi_qso_menu_tx_stopped();     /* says so if a 73 was waiting */
@@ -1213,6 +1296,12 @@ static void mode_step(int d)
     set_center((int)olivia_tx_get_center());
     rebuild_rx();
 
+    {
+        char variant[40];
+
+        digi_voice_variant(olivia_tx_mode_name(m), variant, sizeof(variant));
+        voice_delay_say_text_fmt("%s", variant);
+    }
     msg_update_text_fmt("#FFFFFF Olivia %s", olivia_tx_mode_name(m));
     refresh_btn(&btn_mode);
 }
@@ -1235,6 +1324,8 @@ static void status_hold_cb(button_data_t *b)
 {
     (void)b;
     txt_clear();
+    voice_decoder_clear();
+    voice_say_text_fmt("Text cleared");
     lv_waterfall_clear_data(waterfall);
     wf_restart();
 }
@@ -1690,6 +1781,7 @@ static void rotary_cb(int32_t diff, uint16_t dt)
     }
 
     set_center((int)olivia_tx_get_center() + (int)(diff * step));
+    digi_voice_offset((int)olivia_tx_get_center());
     reveal_waterfall();
     rebuild_later();
 }
@@ -1732,6 +1824,7 @@ static void key_cb(lv_event_t *e)
                 dial_change(d);
             } else if (!olivia_tx_is_on()) {
                 set_center((int)olivia_tx_get_center() + d * FINE_HZ);
+                digi_voice_offset((int)olivia_tx_get_center());
                 rebuild_later();
             }
             break;
@@ -1881,6 +1974,18 @@ static void construct_cb(lv_obj_t *parent)
 
     status_timer = lv_timer_create(status_timer_cb, STATUS_PERIOD_MS, NULL);
     text_timer = lv_timer_create(text_timer_cb, 100, NULL);
+
+    tx_stopped = false;
+    said_lock = false;
+    voice_decoder_clear();
+    voice_decoder_set_pace(SAY_IDLE_MS, SAY_CHARS);
+    {
+        char variant[40];
+
+        digi_voice_variant(olivia_tx_mode_name(olivia_tx_get_mode()), variant, sizeof(variant));
+        digi_voice_open("Olivia window", olivia_bands[cur_band].label, cparam_i_get(cfg.cur.fg_freq()),
+                        variant);
+    }
 }
 
 static void del_timer(lv_timer_t **t)
@@ -1895,6 +2000,7 @@ static void destruct_cb(void)
 {
     digi_qso_menu_close();
     alive = false;
+    voice_decoder_set_pace(0, 0);
     tx_frame = NULL;            /* deleted with the window */
 
     del_timer(&status_timer);

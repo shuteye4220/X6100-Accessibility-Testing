@@ -77,7 +77,8 @@ bool digi_menu_is_open(void)
     return box != NULL;
 }
 
-static void changed_cb(lv_event_t *e);
+static void scroll_to_row(void);
+static void say_item(const char *title);
 
 void digi_menu_select(int row)
 {
@@ -85,8 +86,11 @@ void digi_menu_select(int row)
         return;
     }
     ((lv_table_t *)list)->row_act = (uint16_t)row;
-    changed_cb(NULL);                   /* scroll it into view */
+    scroll_to_row();
     lv_obj_invalidate(list);
+    /* Opening the list has just started saying its first row. */
+    voice_silence();
+    say_item(title_text);
 }
 
 void digi_menu_set_adjust(uint32_t rows, digi_menu_adjust_cb_t adjust)
@@ -111,10 +115,33 @@ static bool row_adjustable(int row)
            (adjust_rows & (1u << row)) != 0;
 }
 
+/* A row's text without its "  (press to change)", for speech while it is
+ * being changed. */
+static void row_value(int row, char *out, size_t size)
+{
+    const char *text = lv_table_get_cell_value(list, (uint16_t)row, 0);
+    char       *hint;
+
+    snprintf(out, size, "%s", text ? text : "");
+    hint = strstr(out, "  (");
+    if (hint != NULL) {
+        *hint = '\0';
+    }
+}
+
 /* In and out of changing a row's value: the row turns orange and the
  * title says how to get out. */
 static void set_adjusting(int row)
 {
+    char value[ITEM_LEN];
+
+    if (row >= 0) {
+        row_value(row, value, sizeof(value));
+        voice_say_text_fmt("%s. Turn to change, press when done", value);
+    } else if (adjusting >= 0) {
+        row_value(adjusting, value, sizeof(value));
+        voice_say_text_fmt("Done. %s", value);
+    }
     adjusting = row;
     if (title_label != NULL) {
         if (row >= 0) {
@@ -154,6 +181,12 @@ static void adjust_key_cb(lv_event_t *e)
     lv_event_stop_processing(e);
     if (adjust_cb != NULL) {
         adjust_cb(adjusting, dir, pick_ctx);
+    }
+    if (list != NULL && adjusting >= 0) {
+        char value[ITEM_LEN];
+
+        row_value(adjusting, value, sizeof(value));
+        voice_delay_say_text_fmt("%s", value);
     }
 }
 
@@ -224,15 +257,13 @@ static void say_item(const char *title) {
 }
 
 /* A long list scrolls: keep the picked row in view. */
-static void changed_cb(lv_event_t *e)
+static void scroll_to_row(void)
 {
     lv_table_t *t = (lv_table_t *)list;
     lv_coord_t  y = 0;
     lv_coord_t  h = lv_obj_get_content_height(list);
     lv_coord_t  top = lv_obj_get_scroll_y(list);
 
-    (void)e;
-    say_item(NULL);
     for (uint16_t r = 0; r < t->row_act && r < t->row_cnt; r++) {
         y += t->row_h[r];
     }
@@ -241,6 +272,13 @@ static void changed_cb(lv_event_t *e)
     } else if (t->row_act < t->row_cnt && y + t->row_h[t->row_act] > top + h) {
         lv_obj_scroll_to_y(list, y + t->row_h[t->row_act] - h, LV_ANIM_OFF);
     }
+}
+
+static void changed_cb(lv_event_t *e)
+{
+    (void)e;
+    say_item(NULL);
+    scroll_to_row();
 }
 
 /* The picked row, highlighted as in the window's list. */

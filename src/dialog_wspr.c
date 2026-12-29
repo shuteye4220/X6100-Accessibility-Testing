@@ -45,6 +45,10 @@
 #include "wspr_demod.h"
 #include "wspr_map.h"
 #include "wspr_net.h"
+#include "digi_voice.h"
+#include "voice.h"
+#include "voice_decoder.h"
+#include "voice_text.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -177,6 +181,14 @@ static bool        fade_run = false;
 static uint16_t    tx_hz = 0;
 static double      cur_lat, cur_lon;
 
+/* Speech */
+static bool        alive = false;       /* between construct and destruct */
+static bool        was_tx = false;
+static bool        tx_stopped = false;  /* this transmission was cut short */
+static unsigned    said_spots = 0;      /* of the slot being decoded */
+static char        far_call[16];        /* its farthest station */
+static int         far_km = 0;
+
 /* ---- Buttons ---------------------------------------------------------- */
 
 static buttons_page_t btn_page_1;
@@ -184,7 +196,7 @@ static buttons_page_t btn_page_2;
 static buttons_page_t btn_page_3;
 
 static button_data_t button_page_1 = {
-    .type = BTN_TEXT, .label = "(WSPR 1:3)",
+    .type = BTN_TEXT, .label = "(WSPR 1:3)", .voice = "W S P R page 1",
     .press = button_next_page_cb, .next = &btn_page_2,
 };
 static button_data_t button_tx = {
@@ -203,7 +215,7 @@ static button_data_t button_clear = {
 };
 
 static button_data_t button_page_2 = {
-    .type = BTN_TEXT, .label = "(WSPR 2:3)",
+    .type = BTN_TEXT, .label = "(WSPR 2:3)", .voice = "W S P R page 2",
     .press = button_next_page_cb, .next = &btn_page_3,
 };
 static button_data_t button_band_down = {
@@ -222,7 +234,7 @@ static button_data_t button_show_map = {
 };
 
 static button_data_t button_page_3 = {
-    .type = BTN_TEXT, .label = "(WSPR 3:3)",
+    .type = BTN_TEXT, .label = "(WSPR 3:3)", .voice = "W S P R page 3",
     .press = button_next_page_cb, .next = &btn_page_1,
 };
 static button_data_t button_net = {
@@ -280,6 +292,14 @@ static int band_nearest(uint32_t freq)
  * dir 0 picks the band closest to where the radio already is, which is
  * what opening the window does; +-1 steps through the list.
  */
+static void say_band(void)
+{
+    char where[112];
+
+    digi_voice_where(where, sizeof(where), wspr_bands[cur_band].label, (int32_t)wspr_bands[cur_band].dial_hz);
+    voice_delay_say_text_fmt("%s%s", where, wspr_bands[cur_band].rx_only ? ", receive only" : "");
+}
+
 static void load_band(int8_t dir)
 {
     int idx;
@@ -339,6 +359,7 @@ static void change_band(int8_t dir)
     wspr_app_set_active(true);  /* a new chain: the baseband was the old band's */
     clean_screen();
     buttons_refresh(&button_status);
+    say_band();
 }
 
 static void band_cb(lv_event_t *e)
@@ -377,6 +398,62 @@ static void slot_time_str(int64_t slot, char *out, size_t out_sz)
 
 /* Settings > Interface > Decoder text, read when the window opens. */
 static bool compact;
+
+static bool in_miles(void)
+{
+    int info = param_i_get(cfg.ui.ft8_info());      /* as the list and the map */
+
+    return info == TABLE_INFO_MI || info == TABLE_INFO_COUNTRY_MI;
+}
+
+/* UI thread: a spot, for the summary said when its slot is decoded. */
+typedef struct {
+    char call[16];
+    int  km;
+    char line[80];
+} spot_say_t;
+
+static void spot_say_cb(void *data)
+{
+    const spot_say_t *s = data;
+
+    if (!alive)
+        return;
+    said_spots++;
+    if (s->km > far_km) {
+        far_km = s->km;
+        snprintf(far_call, sizeof(far_call), "%s", s->call);
+    }
+    voice_decoder_add_review(s->line);      /* each, for the review cursor */
+}
+
+/* UI thread: "12 spots, farthest V K 2 X Y Z, 15000 kilometers". Said
+ * instead of the "Slot decoded" pop-up shown with it. */
+static void slot_say_cb(void *data)
+{
+    char text[128];
+    int  len;
+
+    (void)data;
+    if (!alive)
+        return;
+    if (said_spots == 0) {
+        snprintf(text, sizeof(text), "No spots");
+    } else {
+        len = snprintf(text, sizeof(text), "%u spot%s", said_spots, said_spots == 1 ? "" : "s");
+        if (far_call[0]) {
+            char call[40];
+
+            voice_text_decoded(far_call, call, sizeof(call));
+            snprintf(text + len, sizeof(text) - len, "%s %s, %d %s", said_spots == 1 ? "," : ", farthest", call,
+                     in_miles() ? (int)(far_km * 0.621371f + 0.5f) : far_km, in_miles() ? "miles" : "kilometers");
+        }
+    }
+    voice_say_text_fmt("%s", text);
+    said_spots = 0;
+    far_call[0] = '\0';
+    far_km = 0;
+}
 
 static void on_spot(const wspr_spot_t *spot, void *ctx)
 {
@@ -421,13 +498,42 @@ static void on_spot(const wspr_spot_t *spot, void *ctx)
         cd.dist = (int16_t)qth_pos_dist(lat, lon, cur_lat, cur_lon);
     }
 
+    /* As read aloud: "V E 3 A B C, F N 2 5, 200 milliwatts, at 0142" */
+    {
+        char call[40], grid[24] = "", power[24] = "";
+
+        voice_text_decoded(spot->callsign, call, sizeof(call));
+        if (spot->locator[0]) {
+            grid[0] = ',';
+            grid[1] = ' ';
+            voice_text_decoded(spot->locator, grid + 2, sizeof(grid) - 2);
+        }
+        if (spot->power_dbm >= 0) {
+            double mw = pow(10.0, spot->power_dbm / 10.0);
+
+            if (mw < 995.0)
+                snprintf(power, sizeof(power), ", %.0f milliwatts", mw);
+            else
+                snprintf(power, sizeof(power), ", %.0f watts", mw / 1000.0);
+        }
+        snprintf(cd.say, sizeof(cd.say), "%s%s%s, at %.2s %s", call, grid, power, when, strlen(when) > 2 ? when + 2 : "");
+    }
     scheduler_put(table_view_add_msg_cb, &cd, sizeof(cd));
     scheduler_put(wspr_map_spot_cb, (void *)spot, sizeof(*spot));
+
+    spot_say_t say;
+
+    snprintf(say.call, sizeof(say.call), "%s", spot->callsign);
+    say.km = cd.dist;
+    snprintf(say.line, sizeof(say.line), "%s %s %s %d dB\n", when, spot->callsign, spot->locator,
+             (int)cd.meta.local_snr);
+    scheduler_put(spot_say_cb, &say, sizeof(say));
 }
 
 static void on_slot_end(void *ctx)
 {
     (void)ctx;
+    scheduler_put_noargs(slot_say_cb);
 }
 
 static void on_note(const char *text, void *ctx)
@@ -507,9 +613,51 @@ static const char *status_label_getter(void)
     return buf;
 }
 
+void dialog_wspr_say_status(void)
+{
+    char        where[112], tx[128], power[24], blocked[64] = "", text[400];
+    uint8_t     n = wspr_app_get_tx_period();
+    uint16_t    mw = wspr_app_get_tx_pwr_mw();
+    const char *why = wspr_app_tx_blocked_reason();
+
+    if (cur_band < 0)
+        return;
+    digi_voice_where(where, sizeof(where), wspr_bands[cur_band].label, (int32_t)wspr_bands[cur_band].dial_hz);
+    if (mw < 1000)
+        snprintf(power, sizeof(power), "%u milliwatts", (unsigned)mw);
+    else
+        snprintf(power, sizeof(power), "%u.%u watts", (unsigned)(mw / 1000), (unsigned)((mw % 1000) / 100));
+    if (wspr_app_is_transmitting())
+        snprintf(tx, sizeof(tx), "Transmitting now, %s on %u hertz", power, (unsigned)tx_hz);
+    else if (n == 0)
+        snprintf(tx, sizeof(tx), "Transmit off");
+    else if (n == 1)
+        snprintf(tx, sizeof(tx), "Transmitting every slot, %s on %u hertz", power, (unsigned)tx_hz);
+    else
+        snprintf(tx, sizeof(tx), "Transmitting 1 slot in %u, %s on %u hertz", (unsigned)n, power, (unsigned)tx_hz);
+    if (n > 0 && why && !wspr_app_is_transmitting()) {
+        char label[48];
+
+        voice_text_label(why, label, sizeof(label));
+        snprintf(blocked, sizeof(blocked), ", but held back: %s", label);
+    }
+    snprintf(text, sizeof(text), "W S P R. %s%s. %s%s. %u spots. %d seconds into the slot. WSPR net %s.", where,
+             wspr_bands[cur_band].rx_only ? ", receive only" : "", tx, blocked, (unsigned)wspr_app_spot_count(),
+             (int)wspr_app_slot_progress(), wspr_net_state());
+    voice_say_requested(text);
+}
+
 static void status_timer_cb(lv_timer_t *t)
 {
+    bool tx = wspr_app_is_transmitting();
+
     (void)t;
+
+    if (was_tx && !tx)
+        digi_voice_tx_over(tx_stopped);
+    if (!tx)
+        tx_stopped = false;
+    was_tx = tx;
 
     /* BTN_TEXT_FN without a subject never repaints by itself. */
     if (button_status.disp_btn)
@@ -538,6 +686,7 @@ static void tx_press_cb(button_data_t *b)
     wspr_app_set_tx_period(next);
 
     if (next == 0) {
+        tx_stopped = true;
         wspr_app_stop_tx();     /* off means off, not after this one */
         msg_update_text_fmt("WSPR transmit disabled");
     } else if (cur_band >= 0 && wspr_bands[cur_band].rx_only) {
@@ -554,6 +703,7 @@ static void tx_press_cb(button_data_t *b)
 static void tx_hold_cb(button_data_t *b)
 {
     wspr_app_set_tx_period(0);
+    tx_stopped = true;
     wspr_app_stop_tx();
     msg_update_text_fmt("WSPR transmit disabled");
     buttons_refresh(b);
@@ -606,6 +756,7 @@ static void clear_press_cb(button_data_t *b)
 {
     (void)b;
     clean_screen();
+    voice_say_text_fmt("Spots cleared");
 }
 
 /* ---- Show: Map (wspr_map.c) ------------------------------------------ */
@@ -755,6 +906,7 @@ static void rotary_cb(int32_t diff)
     buttons_refresh(&button_center);
     apply_tx_freq();
 
+    voice_delay_say_text_fmt("Transmit on %u hertz", (unsigned)tx_hz);
     /* Reveal the waterfall while tuning, exactly as the FT8 window
      * does, and bring the table back a second after the last click. */
     if (!fade_run) {
@@ -829,8 +981,7 @@ static void construct_cb(lv_obj_t *parent)
     lv_obj_add_event_cb(dialog.obj, band_cb, EVENT_BAND_UP, NULL);
     lv_obj_add_event_cb(dialog.obj, band_cb, EVENT_BAND_DOWN, NULL);
 
-    buttons_load_page(&btn_page_1);
-
+    buttons_load_page_quiet(&btn_page_1);       /* said with the window, below */
     /* Waterfall */
 
     /* The shared waterfall (app_wf.c, as JS8's) shows through this box.
@@ -962,6 +1113,15 @@ static void construct_cb(lv_obj_t *parent)
 
     fetch_heard();
     heard_timer = lv_timer_create(heard_timer_cb, HEARD_PERIOD_MS, NULL);
+
+    alive = true;
+    was_tx = tx_stopped = false;
+    said_spots = 0;
+    far_call[0] = '\0';
+    far_km = 0;
+    voice_decoder_clear();
+    digi_voice_open("W S P R window", wspr_bands[cur_band].label, (int32_t)wspr_bands[cur_band].dial_hz,
+                    wspr_bands[cur_band].rx_only ? "Receive only" : NULL);
 }
 
 /* The receive filter, either way round: each edge is validated against the
@@ -978,6 +1138,7 @@ static void rx_filter_set(int low, int high) {
 
 static void destruct_cb(void)
 {
+    alive = false;
     if (status_timer) {
         lv_timer_del(status_timer);
         status_timer = NULL;

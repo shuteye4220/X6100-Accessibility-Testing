@@ -139,6 +139,14 @@ static const Expansion expansions[] = {
     {"ms",     "milliseconds"     },
     {"wpm",    "words per minute" },
     {"W",      "watts"            },
+    {"mW",     "milliwatts"       },
+    {"km",     "kilometers"       },
+    {"WSPR",   "W S P R"          },
+    {"JTTY",   "J T T Y"          },
+    {"PSK31",  "P S K 31"         },
+    {"DSC",    "D S C"            },
+    {"SQL",    "squelch"          },
+    {"lvl",    "level"            },
     {"BW",     "bandwidth"        },
     {"H-Mic",  "hand mic"         },
     {"I-Mic",  "internal mic"     },
@@ -594,6 +602,48 @@ void voice_text_coord(double deg, bool latitude, char *out, size_t n) {
 
 void voice_text_decoded(const char *text, char *out, size_t n) {
     voice::copy_out(voice::decoded_text(text ? text : ""), out, n);
+}
+
+void voice_text_spaced(const char *text, char *out, size_t n) {
+    std::string said;
+
+    for (const char *p = text ? text : ""; *p;) {
+        size_t run = strspn(p, "0123456789?");
+
+        if (run < 7) { /* words and ordinary numbers as they are */
+            run = run ? run : 1;
+            said.append(p, run);
+        } else {
+            for (size_t i = 0; i < run; i++) {
+                if (i) {
+                    said += ' ';
+                }
+                said += p[i];
+            }
+        }
+        p += run;
+    }
+    voice::copy_out(said, out, n);
+}
+
+size_t voice_text_part_end(const char *text, size_t from, size_t max) {
+    size_t len  = strlen(text + from);
+    size_t word = 0;
+
+    if (len <= max) {
+        return from + len;
+    }
+    for (size_t i = max; i > max / 2; i--) {
+        char c = text[from + i - 1];
+
+        if (c == '\n' || (c == ' ' && i > 1 && text[from + i - 2] == '.')) {
+            return from + i;
+        }
+        if (!word && c == ' ') {
+            word = i;
+        }
+    }
+    return from + (word ? word : max);
 }
 
 } // extern "C"

@@ -166,6 +166,7 @@ static void edit_field(int item)
     lv_textarea_set_max_length(textarea_window_text(), FIELD_MAX);
     if (text[0]) {
         textarea_window_set(text);
+        textarea_window_say_label();
     }
 }
 

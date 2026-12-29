@@ -18,8 +18,10 @@
 #include <string>
 
 /* Phrase boundaries */
-static const uint32_t idle_ms      = 1500; /* a pause in reception */
-static const size_t   phrase_chars = 80;
+static const uint32_t default_idle_ms      = 1500; /* a pause in reception */
+static const size_t   default_phrase_chars = 80;
+static uint32_t       idle_ms      = default_idle_ms;
+static size_t         phrase_chars = default_phrase_chars;
 /* Text not yet read is capped: reading can't keep up with a fast
  * stream, and stale text is worth less than current text. */
 static const size_t   pending_max  = 400;
@@ -66,7 +68,7 @@ static void try_flush(bool force) {
     if (!force && !line && !idle && !long_) {
         return;
     }
-    if (voice_is_busy()) {
+    if (voice_is_busy() || voice_is_held()) {
         return; /* try again on the next tick */
     }
 
@@ -75,7 +77,17 @@ static void try_flush(bool force) {
      * rather than have the newest text cut off. */
     std::string prefix = skipped ? "skipped. " : "";
     size_t      take   = pending.size();
-    std::string text   = voice::decoded_text(pending);
+
+    /* Still coming in: the last word may be half here (half a callsign). */
+    if (!force && !line && !idle) {
+        size_t sp = pending.rfind(' ');
+
+        if (sp != std::string::npos && sp > 0) {
+            take = sp;
+        }
+    }
+
+    std::string text = voice::decoded_text(pending.substr(0, take));
 
     while (prefix.size() + text.size() > VOICE_TEXT_MAX && take > 1) {
         size_t cut = pending.rfind(' ', take * 2 / 3);
@@ -123,6 +135,11 @@ void voice_decoder_add(const char *text, bool cw) {
         timer = lv_timer_create(timer_cb, 250, NULL);
     }
     lv_timer_resume(timer);
+}
+
+void voice_decoder_set_pace(uint32_t idle, uint32_t chars) {
+    idle_ms      = idle ? idle : default_idle_ms;
+    phrase_chars = chars ? chars : default_phrase_chars;
 }
 
 void voice_decoder_add_review(const char *text) {

@@ -156,7 +156,9 @@ Each group key loads a set of pages onto F1 to F5. In most sets, F1 is the page 
   - "Application page 1": RTTY, FT8, SWR Scan, GPS.
   - "Application page 2": Recorder, QTH, Callsign, Settings.
   - "Application page 3": Wi-Fi, Bluetooth, JS8, WeFax.
-  - "Application page 4": SSTV, Channels, Winlink.
+  - "Application page 4": SSTV, Channels, WSPR, PSK31.
+  - "Application page 5": Olivia, JTTY, NavTex, DSC.
+  - "Application page 6": Winlink.
 - **KEY:**
   - "Key page 1": key speed, volume, train, tone.
   - "Key page 2": key mode, iambic mode, QSK time, ratio.
@@ -212,7 +214,7 @@ The key names below are the firmware's. The names printed on your microphone may
 - **XFC** switches VFO.
 - **F-INP.** "Enter frequency". Type the digits on the microphone keypad (each one is said), then press F-INP again. You hear "Frequency has been set" or "Incorrect frequency".
 - **F1.** A press is frequency step up, and a hold is step down.
-- **F2** does nothing by default. Both F1 and F2 can be set in Settings, Interface.
+- **F2** listens for a spoken command by default (see Spoken commands, under Apps). Both F1 and F2 can be set in Settings, Interface.
 
 ## Readouts
 
@@ -221,15 +223,16 @@ Readouts speak even with the voice mode off, because you asked for them. Put the
 - **Speak status:** VFO, band, frequency, mode, filter, power, and split or lock if on. Then what the screen's indicator row shows: the AGC setting, and whichever of preamp, attenuator, noise reduction, noise blanker, notch, tuner, RIT or XIT (with its offset) and Wi-Fi are on. Last, the other VFO's frequency.
 - **Speak meters:** the S-meter. In CW with CW peak on, how far the signal is from your tone ("50 hertz above your tone"). Also power, SWR and ALC of your last transmission.
 - **Speak keys:** the page name and what F1 to F5 do.
-- **Read decoded:** the last text received (RTTY, CW decoder, JS8).
+- **Read decoded:** the last text received (RTTY, CW decoder, JS8, Olivia, PSK31, JTTY, WSPR's spots, NAVTEX).
 - **Speak time:** clock and date.
 - **Speak memory:** free memory, what the firmware uses, and swap.
-- **Speak signals:** the three strongest signals in the spectrum around you, each with its frequency, how far it is from where you're tuned, and how far it stands over the noise: "3 strongest of 7 signals. 14. 0 76, 1.2 kilohertz above, 22 decibels over the noise. ...". It covers what the screen's spectrum shows, 50 kilohertz either side at the widest. Zoom in for more detail (Spectrum Zoom, on GEN's MFK page 1). A voice between words still counts, because the readout uses the spectrum's peak hold. Nearby bumps closer than 3 percent of the width are taken as one signal. While transmitting, and in JS8 (which has its own waterfall), it says "No spectrum here".
+- **Speak signals:** the three strongest signals in the spectrum around you, each with its frequency, how far it is from where you're tuned, and how far it stands over the noise: "3 strongest of 7 signals. 14. 0 76, 1.2 kilohertz above, 22 decibels over the noise. ...". It covers what the screen's spectrum shows, 50 kilohertz either side at the widest. Zoom in for more detail (Spectrum Zoom, on GEN's MFK page 1). A voice between words still counts, because the readout uses the spectrum's peak hold. Nearby bumps closer than 3 percent of the width are taken as one signal. In PSK31 it covers that window's own waterfall, as audio frequencies: "3 signals. 1203 hertz, 22 decibels, you are on it. 1510 hertz, 14 decibels. ...". While transmitting, and in the other windows with their own waterfall (JS8, Olivia, JTTY, WSPR), it says "No spectrum here".
 - **Speak here:** whatever matters where you are:
   - In FT8, the selected message.
   - In JS8, the status and the selected station.
   - In Channels, the selected channel.
-  - In GPS, Winlink, SSTV and WeFax, their status.
+  - In GPS, Winlink, SSTV, WeFax, Olivia, PSK31, JTTY, WSPR and NAVTEX, their status.
+  - In DSC, the channel and the selected call. With a call open, the next part of it.
   - In other windows, the item you are on.
   - With RTTY or CW text showing, the last text.
   - Anywhere else, the status.
@@ -281,15 +284,19 @@ Every app window says its name when it opens. F1 is usually its page key, and "S
 
 ### RTTY
 
-APP page 1, F2. You hear "Teletype window". The keys are Rate, Shift, Center and Reverse. Received text is read as it comes in, in phrases.
+APP page 1, F2. You hear "Teletype window". Received text is read as it comes in, in phrases.
 
-### FT8 and FT4
+- **Page 1:** Rate, Shift, Center and Reverse. Hold Center to snap onto the signal nearest your center: "on the signal, centre 1615 Hz".
+- **Page 2:** Next, squelch, Macros and Menu, as in PSK31 below. Press squelch, then turn the MFK: "Teletype squelch 40". The key's label gives the level it is hearing now, so read the keys on a quiet spot and set the squelch a little above that. Noise then stops being read as letters.
+- When a transmission ends you hear "Sent", or "Transmission stopped".
+
+### FT8, FT4 and FT2
 
 APP page 1, F3. It opens with the mode and frequency ("F T 8, 14. 0 74"). Turning the MFK reads each message with its signal report, and your own as "You sent". Speak here repeats the selected one. Press the MFK on a message to answer it: "Next transmit, VE3XYZ K1ABC FN42". You also hear "Q S O saved with VE3XYZ, sent -10, received -12".
 
-- **Page 1:** "Show all stations" or "Show C Q only", "Mode F T 4" or "F T 8", TX CQ and TX call ("TX call enabled", "TX C Q disabled").
-- **Page 2:** "Hold frequency", "Auto", force QSO save.
-- **Page 3:** CQ modifier, time sync ("Time synchronized").
+- **Page 1:** "Show all stations" or "Show C Q only", "Mode F T 4", "F T 2" or "F T 8", TX CQ and TX call ("TX call enabled", "TX C Q disabled").
+- **Page 2:** "Hold frequency", "Auto", force QSO save, and Show Map. On the map, the MFK goes through the stations, left to right: "V E 3 X Y Z, F N 2 5, minus 12 decibels, 420 kilometers, bearing 65". Press it to call one.
+- **Page 3:** CQ modifier, time sync ("Time synchronized"), PSK Reporter (who hears you), and Freq list: all the frequencies of the mode, read as you turn. Press to tune.
 
 ### SWR Scan
 
@@ -368,7 +375,7 @@ APP page 4, F3, or the hand-mic V/M. You hear "Channels window" and the selected
 
 ### Winlink
 
-APP page 4, F4, in test builds that carry the modems and Pat. It opens with "Winlink window. Stopped. Press Start." You read and write mail on Pat's web page, from a phone or computer on the same Wi-Fi.
+APP page 6, F2, in test builds that carry the modems and Pat. It opens with "Winlink window. Stopped. Press Start." You read and write mail on Pat's web page, from a phone or computer on the same Wi-Fi.
 
 There are three modems (page 2, F4). Both ends of a link need the same one, so pick a gateway that lists yours:
 - **VARA:** the xara modem, which speaks VARA HF. It reaches the many VARA gateways. Its author withdrew it in November 2026, so this is its last version, 0.1.0.
@@ -384,7 +391,7 @@ There are three modems (page 2, F4). Both ends of a link need the same one, so p
 
 To open Pat from a phone or computer:
 1. Connect the radio to your Wi-Fi.
-2. Open the Winlink window (APP page 4, F4).
+2. Open the Winlink window (APP page 6, F2).
 3. Press F4. You hear "Network access on", then Pat's address and port. (If Pat is already running, it restarts itself with the new setting.)
 4. Press F2 Start.
 5. Press F5 Status to hear it again: "Pat's web page is at 192 dot 168 dot 1 dot 40, port 8080". In the browser, type the address with the port after a colon: http://192.168.1.40:8080
@@ -392,6 +399,65 @@ To open Pat from a phone or computer:
 Pat stops when you press Stop or close the window, so leave the Winlink window open while you use it.
 
 You hear "Calling VE3XYZ", "Connected to VE3XYZ" and "Disconnected". Turning the MFK reads recent events, newest first. If the modem stops by itself, you hear which one and its last words, for example "Mercury stopped, exit code 1. Its last words: ...".
+
+### PSK31 and Olivia
+
+PSK31 is APP page 4, F5. Olivia is APP page 5, F2. Both are for typing back and forth, and they work the same way. You hear the window's name, the band and the frequency: "P S K 31 window. 20 meters, 14. 0 70".
+
+- **Received text** is read as it comes, a phrase at a time. Olivia is slow, 3 to 5 characters every second or two, so it is read a few words at a time. Olivia prints nothing until it has found a signal, which takes some 8 seconds: you hear "Signal locked".
+- **PSK31 makes letters out of noise.** Text is read aloud only while there is a signal on your frequency. The squelch (Menu) stops the noise altogether: 3 or 4 is a good start.
+- **Tuning:** the main knob moves you across the audio, and says where it stops: "1203 hertz". In PSK31 it then jumps onto the nearest signal: "Signal at 1207 hertz". Speak signals lists the PSK31 signals there are. The MFK is the fine tuning.
+- **F1 Next** (also a press of the MFK) sends what the contact needs now, and its label says which: CQ, Answer, Report, TNX, 73. While transmitting it is Stop.
+- **F2 Send** opens the keyboard: "Olivia msg, edit".
+- **F3 Macros** reads each macro with the text it would send. Press the MFK to send it.
+- **F4 Status** starts the receiver afresh. For the status, use Speak here.
+- **F5 Menu:** squelch, mode (Olivia), dial, band, the other station's call, report, the log. A row that says "press to change" changes in place: press, turn ("Mode, 16/500"), and press again ("Done").
+- When a transmission ends you hear "Sent", or "Transmission stopped".
+
+### JTTY
+
+APP page 5, F3. You hear "J T T Y window", the band and the frequency. Each message is read when it is complete, with "For you" first if your call is in it.
+
+- **The MFK** goes through the messages: the text, who it is from, the signal report and the audio frequency, and "worked before".
+- A station that calls you is selected by itself: "Selected V E 3 X Y Z".
+- **F1 Next** (also a press of the MFK) sends what the contact needs now. F2 replies to the selected station, F3 sends any text, F4 has the macros, and F5 the log, the serial number and Clear.
+- **The main knob** sets where you transmit: "1500 hertz".
+- "Sent" or "Transmission stopped" at the end.
+
+### WSPR
+
+APP page 4, F4. You hear "W S P R window", the band and the frequency. It has three key pages. FST4W is decoded too.
+
+- Every two minutes you hear what came in: "12 spots, farthest V K 2 X Y Z, 15480 kilometers".
+- **The MFK** reads the spots one at a time: call, grid, power, time, signal report.
+- **F2 on page 1** sets how often you transmit, starting from off. F3 is the power. F2 is off again each time the window opens. A slot it could not transmit in says why: "TX skipped: no callsign".
+- **The main knob** sets your transmit frequency: "Transmit on 1512 hertz".
+- **Page 2** has the band keys and Show Map. On the map, the MFK goes through the stations with distance and bearing.
+- **Page 3** switches WSPRnet on or off.
+
+### NavTex
+
+APP page 5, F4. It opens with the frequency and how many bulletins are saved: "NAVTEX window. 518.0 kilohertz, MF international (English). 5 bulletins".
+
+- A new bulletin is announced: "New bulletin. M A 64, Navigational warning", and its first line.
+- **The MFK** goes through the bulletins. Press it to open one. You hear its header and the first part of the text. Turn the MFK for the next or previous part, and press to go back.
+- **F2 Mode** changes to SITOR B, where all text is read as it comes, and the MFK goes back through it a line at a time.
+- **F5 Freq** opens the frequency list. The hand-mic V/M opens it too, and UP and DOWN step through it.
+- **Scan** (page 2) goes through all the frequencies silently until it finds one: "Signal found on 8424.0 kilohertz".
+
+### DSC
+
+APP page 5, F5. These are the calls ships and coast stations make to each other: distress, urgency, safety and routine. It opens with the channel and the number of calls.
+
+- A new call is announced with its kind, who called whom, and what for. A distress or urgency call cuts in on other speech and is explained in full. "Not verified" means the error check failed.
+- **The MFK** goes through the calls. Press it to open one: what it means in plain words, then its details. Speak here goes on reading. In an open call the MFK moves to the next call.
+- **F2 Freq** opens the channel list. The hand-mic V/M opens it too, and UP and DOWN step through it.
+
+### Spoken commands
+
+OpenVoiceCommand, from mainline. Press F2 on the hand microphone, wait for the beep, and say a command: "forty meters", "U S B", "power five watts", "settings", "open Olivia". The first press loads it: "Open Voice Command loading, a few seconds". It carries out one command and says what it did, or "not understood". Say "help" for examples. No command can make the radio transmit.
+
+The radio stays silent while it listens, so it doesn't hear itself. Which microphone it uses is in Settings, Voice.
 
 ## The radio's web page
 
@@ -402,5 +468,6 @@ From a browser on the same network, open the radio's address (the Wi-Fi window s
 - **Speech can stop after ATU tuning or SWR Scan.** This is a fault in the radio's base firmware, not in this firmware. The radio keeps working, but speech is gone until a soft reset (hold LOCK), and sometimes a power cycle.
 - **Speech can be cut short.** In digital modes, the next transmission can cut a message short. Use Speak here, or the app's Status key, to hear it again.
 - **Some app windows from mainline** may still have parts that aren't spoken.
+- **New and untried on the air:** the speech in PSK31, Olivia, JTTY, WSPR, NavTex, DSC and FT2 was written from the code and has not been used on a radio yet.
 
 Feedback welcome: open an issue on the GitHub repository.

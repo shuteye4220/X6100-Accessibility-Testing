@@ -11,3 +11,6 @@
 #include "dialog.h"
 
 extern dialog_t *dialog_jtty;
+
+/* "Speak here": the band, our offset, the serial and the selected station. */
+void dialog_jtty_say_status(void);

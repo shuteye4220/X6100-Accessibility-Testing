@@ -76,6 +76,10 @@
 #include "digi_log.h"
 #include "digi_qso_menu.h"
 #include "digi_text.h"
+#include "digi_voice.h"
+#include "voice.h"
+#include "voice_decoder.h"
+#include "voice_text.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -283,6 +287,13 @@ static float       line_lin[PSK_SPEC_MAXBIN];
 
 static uint32_t    quiet_since = 0;    /* lv_tick of last knob or TX end */
 static bool        was_tx = false;
+
+/* Speech. With the squelch off the decoder makes text of noise too: it is
+ * read aloud only from this level up (noise reads about 0, the weakest
+ * station that decodes about 3; see Squelch above). */
+#define SAY_MIN_DB      3.0f
+static bool        tx_stopped = false;      /* this transmission was cut short */
+static float       sql_db(void);
 
 /* Text entry state */
 static bool        input_active = false;
@@ -584,6 +595,14 @@ static void rx_char_ui(void *data)
 
     txt_put(c, false);
     digi_text_rx_char(c);
+    {
+        char s[2] = {c, '\0'};
+
+        if (sql_thr > 0 || sql_db() >= SAY_MIN_DB)
+            voice_decoder_add(s, false);
+        else
+            voice_decoder_add_review(s);
+    }
 
     /* Catch the correspondent's call, name and QTH. */
     snprintf(before, sizeof(before), "%s", digi_qso_dx());
@@ -616,6 +635,11 @@ static void tx_echo_cb(const char *text)
     n = strlen(p);
     while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r'))
         n--;
+
+    /* For the review cursor and "Read decoded", as sent by you. */
+    voice_decoder_add_review("\nYou: ");
+    voice_decoder_add_review(p);
+    voice_decoder_add_review("\n");
 
     if (txt[txt_head].len > 0)
         txt_new_line(true);
@@ -821,6 +845,10 @@ static void sql_change(int d)
     if (sql_thr > 0)
         sql_last = sql_thr;
     sql_dirty = true;
+    if (sql_thr)
+        voice_delay_say_text_fmt("Squelch %u decibels", (unsigned)sql_thr);
+    else
+        voice_delay_say_text_fmt("Squelch off");
     knob_timer_restart();
     refresh_btn(&btn_sql);
 }
@@ -1038,6 +1066,9 @@ static void band_msg(uint32_t f)
 {
     char region_s[16] = "";
 
+    if (alive)                  /* opening, the window says it itself */
+        digi_voice_band(psk_bands[cur_band].label, (int32_t)f);
+
     if (itu_region_differs(psk_bands[cur_band].dial))
         snprintf(region_s, sizeof(region_s), " (Region %d)", region);
 
@@ -1231,6 +1262,8 @@ static void snap_timer_cb(lv_timer_t *t)
     if (snap_near((float)psk_tx_get_center(), SNAP_SEARCH_HZ, &hz)) {
         set_center((int)lroundf(hz));
         restart_rx();       /* start clean on the new station */
+        /* said instead of where the knob stopped */
+        voice_delay_say_text_fmt("Signal at %d hertz", (int)psk_tx_get_center());
     }
     quiet_since = lv_tick_get();
 }
@@ -1294,6 +1327,49 @@ static const char *rst_label_getter(void)
     return buf;
 }
 
+void dialog_psk_say_status(void)
+{
+    char        where[112], rx[96], sql[48] = "", next[48], text[400], db[16];
+    const char *dx = digi_qso_dx();
+    char        dx_s[48] = "";
+    int         level = (int)lroundf(sql_db());
+
+    digi_voice_where(where, sizeof(where), psk_bands[cur_band < 0 ? 0 : cur_band].label,
+                     cparam_i_get(cfg.cur.fg_freq()));
+    if (psk_tx_is_on())
+        snprintf(rx, sizeof(rx), "Transmitting");
+    else if (sql_db() >= SAY_MIN_DB)
+        snprintf(rx, sizeof(rx), "Signal %d decibels over the noise, quality %u percent", level,
+                 (unsigned)psk_rx_quality());
+    else
+        snprintf(rx, sizeof(rx), "No signal here, %s decibels", digi_voice_signed(level, db, sizeof(db)));
+    if (sql_thr)
+        snprintf(sql, sizeof(sql), " Squelch %u, %s.", (unsigned)sql_thr, sql_open ? "open" : "closed");
+    if (dx && *dx) {
+        char call[32];
+
+        voice_text_decoded(dx, call, sizeof(call));
+        snprintf(dx_s, sizeof(dx_s), " Station %s.", call);
+    }
+    voice_text_label(next_label_getter(), next, sizeof(next));
+    snprintf(text, sizeof(text), "P S K 31. %s. On %u hertz. %s.%s%s F1, %s.", where,
+             (unsigned)psk_tx_get_center(), rx, sql, dx_s, next);
+    voice_say_requested(text);
+}
+
+void dialog_psk_say_signals(void)
+{
+    static float db[PSK_SPEC_MAXBIN];
+
+    if (psk_tx_is_on() || avg_lines < AVG_MIN_LINES || avg_nb <= 0) {
+        voice_say_requested("Still measuring, try again in a few seconds.");
+        return;
+    }
+    for (int i = 0; i < avg_nb && i < PSK_SPEC_MAXBIN; i++)
+        db[i] = 10.0f * log10f(avg_lin[i] + 1e-9f);
+    voice_say_audio_signals(db, avg_nb, sp_bin0_hz, sp_df, (int)psk_tx_get_center());
+}
+
 static void status_timer_cb(lv_timer_t *t)
 {
     bool tx = psk_tx_is_on();
@@ -1305,7 +1381,10 @@ static void status_timer_cb(lv_timer_t *t)
     if (was_tx && !tx) {
         avg_lines = 0;
         quiet_since = lv_tick_get();
+        digi_voice_tx_over(tx_stopped);
     }
+    if (!tx)
+        tx_stopped = false;
     was_tx = tx;
 
     track();
@@ -1366,6 +1445,7 @@ static void textarea_set_copy(const char *text)
 
     snprintf(buf, sizeof(buf), "%s", text ? text : "");
     textarea_window_set(buf);
+    textarea_window_say_label();
 }
 
 static bool input_cancel_cb(void)
@@ -1469,6 +1549,7 @@ static void text_press_cb(button_data_t *b)
 static void stop_press_cb(button_data_t *b)
 {
     (void)b;
+    tx_stopped = psk_tx_is_on();
     psk_tx_stop();
     digi_qso_menu_tx_stopped();
 }
@@ -1490,6 +1571,8 @@ static void clear_press_cb(button_data_t *b)
 {
     (void)b;
     txt_clear();
+    voice_decoder_clear();
+    voice_say_text_fmt("Text cleared");
     lv_waterfall_clear_data(waterfall);
     wf_restart();
 }
@@ -1930,6 +2013,7 @@ static void rotary_cb(int32_t diff, uint16_t dt)
     (void)dt;
 
     set_center((int)psk_tx_get_center() + (int)(diff * step));
+    digi_voice_offset((int)psk_tx_get_center());
     quiet_since = lv_tick_get();
     reveal_waterfall();
 
@@ -1981,6 +2065,7 @@ static void key_cb(lv_event_t *e)
                 dial_change(d);
             } else {
                 set_center((int)psk_tx_get_center() + d);
+                digi_voice_offset((int)psk_tx_get_center());
                 quiet_since = lv_tick_get();
             }
             break;
@@ -2138,6 +2223,10 @@ static void construct_cb(lv_obj_t *parent)
 
     status_timer = lv_timer_create(status_timer_cb, TRACK_PERIOD_MS, NULL);
     text_timer = lv_timer_create(text_timer_cb, 100, NULL);
+
+    tx_stopped = false;
+    voice_decoder_clear();
+    digi_voice_open("P S K 31 window", psk_bands[cur_band].label, cparam_i_get(cfg.cur.fg_freq()), NULL);
 }
 
 static void del_timer(lv_timer_t **t)

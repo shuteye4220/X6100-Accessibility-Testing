@@ -65,6 +65,7 @@
 #include "cfg/subject_api.h"
 #include "dialog.h"
 #include "digi_menu.h"
+#include "digi_voice.h"
 #include "dsp.h"
 #include "events.h"
 #include "ft8_udp.h"
@@ -77,6 +78,9 @@
 #include "spectrum.h"
 #include "styles.h"
 #include "textarea_window.h"
+#include "voice.h"
+#include "voice_decoder.h"
+#include "voice_text.h"
 #include "waterfall.h"
 
 #include "widgets/lv_finder.h"
@@ -180,6 +184,7 @@ static char        last_partner[16];    /* last station we sent an exchange to *
 static jtty_rx_t  *rx;
 static uint32_t    audio_sub = AUDIO_SUB_INVALID;
 static volatile bool transmitting;
+static bool        tx_aborted;          /* ESC: say "stopped", not "sent" */
 
 /* ---- Buttons ----------------------------------------------------------- */
 
@@ -533,9 +538,23 @@ static void redraw(void)
     lv_obj_invalidate(table);
 }
 
+/* A received message, read aloud once it is complete (a row grows frame by
+ * frame), with the rest of the received text: in turn, never cutting each
+ * other short. */
+static void say_received(const char *text)
+{
+    char mine[16];
+    char line[JTTY_MSG_MAX + 48];
+
+    my_call(mine, sizeof(mine));
+    snprintf(line, sizeof(line), "%s%s\n", mine[0] && has_word(text, mine) ? "For you: " : "", text);
+    voice_decoder_add(line, false);
+}
+
 static void add_or_update(const row_t *m)
 {
-    int i = row_index(m->id);
+    int  i = row_index(m->id);
+    bool was_done = i >= 0 && rows[i].done;
 
     if (i < 0) {
         if (nrows == MAX_ROWS) {
@@ -553,6 +572,9 @@ static void add_or_update(const row_t *m)
 
         station_of(m->text, call, sizeof(call));
         rows[i].dupe = call[0] && jtty_log_worked(call, dial_hz());
+        if (m->done && !was_done) {
+            say_received(m->text);
+        }
     }
     redraw();
 }
@@ -600,6 +622,31 @@ static void draw_cb(lv_event_t *e)
     }
 }
 
+/* Row r in words: what was sent, then who, how strong and where. */
+static void row_text(int r, char *out, size_t size)
+{
+    const row_t *m = &rows[r];
+    char         said[320], own[16], call[16], call_s[40] = "", snr[16];
+
+    voice_text_decoded(m->text, said, sizeof(said));
+    if (m->tx) {
+        snprintf(out, size, "You sent, %s", said);
+        return;
+    }
+    /* an exchange carries no call: say whose it is */
+    station_of(m->text, own, sizeof(own));
+    station_of_row(r, call, sizeof(call));
+    if (own[0] == '\0' && call[0]) {
+        char c[32];
+
+        voice_text_decoded(call, c, sizeof(c));
+        snprintf(call_s, sizeof(call_s), ", from %s", c);
+    }
+    snprintf(out, size, "%s%s, %s decibels, %d hertz%s%s", said, call_s,
+             digi_voice_signed((int)lroundf(m->snr), snr, sizeof(snr)), (int)lroundf(m->freq),
+             m->dupe ? ", worked before" : "", m->done ? "" : ", still coming in");
+}
+
 static void table_changed_cb(lv_event_t *e)
 {
     uint16_t row;
@@ -608,8 +655,12 @@ static void table_changed_cb(lv_event_t *e)
     (void)e;
     lv_table_get_selected_cell(table, &row, &col);
     if (row < nrows) {
+        char text[480];
+
         select_row(row);
         lv_obj_invalidate(table);
+        row_text(row, text, sizeof(text));
+        voice_say_text_fmt("%s", text);
     }
 }
 
@@ -640,8 +691,12 @@ static void auto_select(const row_t *m)
         int r = row_index(m->id);
 
         if (r >= 0) {
+            char c[32];
+
             select_row(r);
             redraw();
+            voice_text_decoded(sel_call, c, sizeof(c));
+            voice_say_text_fmt("Selected %s", c);
         }
     }
 }
@@ -706,6 +761,7 @@ static void tx_ui_cb(void *arg)
     const jtty_tx_status_t *st = arg;
     int                     i;
 
+    bool                    was_tx = transmitting;
     if (st->idle) {
         /* unkeyed: messages dropped from the queue by ESC never went out
          * (one queued since, or already being sent, is still on its way) */
@@ -723,6 +779,10 @@ static void tx_ui_cb(void *arg)
         }
         if (!transmitting && rx != NULL) {
             jtty_rx_reset(rx);          /* what was heard meanwhile was ourselves */
+        }
+        if (table != NULL && was_tx && !transmitting) {
+            digi_voice_tx_over(tx_aborted);
+            tx_aborted = false;
         }
         update_tx_bar();
         return;
@@ -769,6 +829,10 @@ static void add_tx_row(uint32_t id, const char *text)
     r.tx = true;
     snprintf(r.text, sizeof(r.text), "%s", text);
     add_or_update(&r);
+    voice_decoder_add_review("You: ");
+    voice_decoder_add_review(r.text);
+    voice_decoder_add_review("\n");
+    tx_aborted = false;
     transmitting = true;
     update_tx_bar();
 }
@@ -1056,6 +1120,7 @@ static bool keyboard_ok_cb(void)
         keyboard_serial = false;
         if (end != text && v >= 1 && v <= JTTY_SERIAL_MAX) {
             set_serial((uint32_t)v);
+            voice_say_text_fmt("Serial %u", (unsigned)serial);
         } else {
             msg_update_text_fmt("JTTY: serial 1 .. %d", JTTY_SERIAL_MAX);
         }
@@ -1073,7 +1138,8 @@ static bool keyboard_cancel_cb(void)
     return true;
 }
 
-static void keyboard(const char *prefill)
+/* `name`: what the field is, for speech. */
+static void keyboard(const char *name, const char *prefill)
 {
     lv_obj_t *ta;
 
@@ -1088,6 +1154,13 @@ static void keyboard(const char *prefill)
     if (prefill != NULL && prefill[0]) {
         textarea_window_set(prefill);
     }
+    /* over the list item or key that opened it */
+    voice_silence();
+    if (prefill != NULL && prefill[0]) {
+        voice_say_text_fmt("%s, edit: %s", name, prefill);
+    } else {
+        voice_say_text_fmt("%s, edit", name);
+    }
 }
 
 static void reply_cb(button_data_t *b)
@@ -1097,14 +1170,14 @@ static void reply_cb(button_data_t *b)
     (void)b;
     tune_to_selected();                 /* answer on their frequency */
     snprintf(prefill, sizeof(prefill), "%s%s", sel_call, sel_call[0] ? " " : "");
-    keyboard(prefill);
+    keyboard("Reply", prefill);
     update_tx_bar();
 }
 
 static void send_cb(button_data_t *b)
 {
     (void)b;
-    keyboard(NULL);
+    keyboard("Message", NULL);
 }
 
 static void serial_cb(button_data_t *b)
@@ -1116,7 +1189,7 @@ static void serial_cb(button_data_t *b)
         return;
     }
     snprintf(buf, sizeof(buf), "%u", (unsigned)serial);
-    keyboard(buf);
+    keyboard("Serial number", buf);
     keyboard_serial = true;
 }
 
@@ -1244,6 +1317,7 @@ static void change_band(int dir)
         return;
     }
     load_band(dir);
+    digi_voice_band(bands[cur_band].label, (int32_t)bands[cur_band].dial_hz);
     if (rx != NULL) {
         jtty_rx_reset(rx);
     }
@@ -1266,6 +1340,8 @@ static void clear_cb(button_data_t *b)
     nrows = 0;
     select_row(-1);
     redraw();
+    voice_decoder_clear();
+    voice_say_text_fmt("List cleared");
 }
 
 /* Main knob: our transmit offset. */
@@ -1285,6 +1361,28 @@ static void rotary_cb(int32_t diff, uint16_t dt)
         marker_hz = high;
     }
     apply_filter();             /* clamps to the filter and redraws it */
+    digi_voice_offset((int)marker_hz);
+}
+
+void dialog_jtty_say_status(void)
+{
+    char where[112], sel[360], next[48], text[511];
+    int  r = sel_id ? row_index(sel_id) : -1;
+
+    digi_voice_where(where, sizeof(where), cur_band >= 0 ? bands[cur_band].label : NULL,
+                     cparam_i_get(cfg.cur.fg_freq()));
+    if (r >= 0) {
+        char row[320];
+
+        row_text(r, row, sizeof(row));
+        snprintf(sel, sizeof(sel), "Selected: %s", row);
+    } else {
+        snprintf(sel, sizeof(sel), "No station selected. %u messages heard", (unsigned)total);
+    }
+    voice_text_label(next_label(), next, sizeof(next));
+    snprintf(text, sizeof(text), "J T T Y. %s. %s %d hertz. Serial %u. F1, %s. %s.", where,
+             transmitting ? "Transmitting on" : "Transmit on", (int)marker_hz, (unsigned)serial, next, sel);
+    voice_say_requested(text);
 }
 
 /* ---- Window ------------------------------------------------------------ */
@@ -1411,6 +1509,12 @@ static void construct_cb(lv_obj_t *parent)
 
     status_timer = lv_timer_create(status_timer_cb, 1000, NULL);
     status_timer_cb(NULL);
+
+    tx_aborted = false;
+    voice_decoder_clear();
+    if (rx != NULL) {                   /* else its pop-up says why not */
+        digi_voice_open("J T T Y window", bands[cur_band].label, (int32_t)bands[cur_band].dial_hz, NULL);
+    }
 }
 
 static void destruct_cb(void)
@@ -1471,6 +1575,7 @@ static void key_cb(lv_event_t *e)
 
         case LV_KEY_ESC:
             if (transmitting || jtty_tx_busy()) {
+                tx_aborted = true;
                 jtty_tx_abort();
                 msg_update_text_fmt("JTTY: transmission stopped");
             } else {

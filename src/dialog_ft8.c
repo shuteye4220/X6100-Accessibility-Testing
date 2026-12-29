@@ -619,6 +619,7 @@ static void load_band(int8_t dir) {
 
         default:    /* FT2 */
             type = CFG_DIG_TYPE_FT2;
+            mode_name = "F T 2";
             lv_finder_set_width(finder, FT2_WIDTH_HZ);
             break;
     }
@@ -1139,6 +1140,7 @@ static void psk_knob_key_cb(lv_event_t *e) {
     int m = LV_CLAMP(PSK_MIN_STEP, (int)param_i_get(cfg.ft8.psk_min()) + dir * PSK_MIN_STEP, 60);
     param_i_set(cfg.ft8.psk_min(), m);
     map_view_set_you_minutes(m);
+    voice_delay_say_text_fmt("Lines stay %d minutes", m);
     msg_update_text_fmt("PSK Reporter: lines stay %d min", m);
     buttons_refresh(&button_psk);
     if (psk_knob_timer) lv_timer_reset(psk_knob_timer);
@@ -1209,7 +1211,9 @@ static void mode_ft4_ft8_cb(struct button_data_t *btn_data) {
     worker_done();          /* the TX thread stops before the mode changes */
     param_i_set(cfg.ft8.protocol(), proto);
     subject_i_set(cq_enabled, false);
-    voice_say_text_fmt("Mode %s", proto == FTX_PROTOCOL_FT8 ? "F T 8" : "F T 4");
+    voice_say_text_fmt("Mode %s", proto == FTX_PROTOCOL_FT8   ? "F T 8"
+                                  : proto == FTX_PROTOCOL_FT4 ? "F T 4"
+                                                              : "F T 2");
 
     worker_init();
     clean_screen();
@@ -1388,7 +1392,7 @@ static void on_table_press(const cell_data_t *cell_data) {
         lv_finder_set_cursor(finder, cell_data->meta.freq_hz);
         subject_i_set(tx_enabled, true);
         {
-            cell_data_t cd;
+            cell_data_t cd = {0};
             cd.cell_type = CELL_START_QSO;
             snprintf(cd.text, sizeof(cd.text), "Start QSO with %s", cell_data->meta.call_de);
             scheduler_put(add_msg_cb, &cd, sizeof(cell_data_t));
@@ -1543,7 +1547,7 @@ static bool tx_should_abort_cb(void *ctx) {
  */
 static void add_info(const char * fmt, ...) {
     va_list     args;
-    cell_data_t  cell_data;
+    cell_data_t  cell_data = {0};
     cell_data.cell_type = CELL_RX_INFO;
 
     va_start(args, fmt);
@@ -1557,7 +1561,7 @@ static void add_info(const char * fmt, ...) {
  * Add TX message to the table
  */
 static void add_tx_text(const char * text) {
-    cell_data_t  cell_data;
+    cell_data_t  cell_data = {0};
     cell_data.cell_type = CELL_TX_MSG;
 
     strncpy(cell_data.text, text, sizeof(cell_data.text) - 1);
@@ -1616,7 +1620,7 @@ static void add_rx_text(int16_t snr, const char * text, slot_info_t *s_info, flo
         map_only  = !param_i_get(cfg.ft8.show_all());
     }
 
-    cell_data_t  cell_data;
+    cell_data_t  cell_data = {0};
     if (meta.type == FTX_MSG_TYPE_CQ) {
         cell_data.worked_type = qso_log_search_worked(
             meta.call_de,

@@ -320,6 +320,7 @@ static void select_step(int dir) {
     if (i < 0) return;
     snprintf(sel_call, sizeof(sel_call), "%s", sc_st[i].call);
     redraw(false);
+    map_scene_say(&scene, scene.sel);
 }
 
 /* MFK pressed: call the selected station, as pressing its row does. */

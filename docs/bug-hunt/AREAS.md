@@ -373,6 +373,8 @@ src/dxcc.c
 src/dxcc.h
 src/digi_menu.c
 src/digi_menu.h
+src/digi_voice.c
+src/digi_voice.h
 src/digi_qso.c
 src/digi_qso.h
 src/digi_qso_menu.c

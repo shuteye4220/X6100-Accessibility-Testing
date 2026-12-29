@@ -14,6 +14,9 @@ extern "C" {
 
 extern dialog_t *dialog_navtex;
 
+/* "Speak here": the frequency, what is being received, the bulletins. */
+void dialog_navtex_say_status(void);
+
 /* Microphone while NAVTEX is open: V/M opens / closes the frequency list,
  * UP (dir < 0) / DOWN (dir > 0) step through it.  false when not open. */
 bool dialog_navtex_vm_toggle(void);

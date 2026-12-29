@@ -99,6 +99,7 @@ static int32_t nf_shown_dial = 0;
 static lv_obj_t *nf_frame = NULL;
 static lv_obj_t *nf_list = NULL;
 static lv_obj_t *nf_prev_focus = NULL;
+static bool scan_tuning = false;    /* the scan tunes, not the operator */
 
 static void nf_open_cb(button_data_t *d);
 static void nf_tune_cb(button_data_t *d);
@@ -203,6 +204,12 @@ static void nf_tune_row(int index)
     /* the section a frequency belongs to is the nearest heading above it */
     int h = index;
     while (h > 0 && !nf_is_head(h)) h--;
+    if (scan_tuning) {                  /* too fast to say: the scan says what it finds */
+        msg_update_text_quiet_fmt("%s %s kHz", nf_freqs[h].kind == 2 ? nf_freqs[index].band :
+                                  nf_freqs[h].kind == 0 ? "NAVTEX" : "SITOR-B", k);
+        return;
+    }
+    voice_delay_say_text_fmt("%s, %s kilohertz", nf_freqs[index].band, k);
     /* update, not schedule: stepping fast replaces the text instead of queueing */
     if (nf_freqs[h].kind == 2)          /* a coast station: its name */
         msg_update_text_fmt("%s %s kHz", nf_freqs[index].band, k);
@@ -224,9 +231,9 @@ static void nf_close(void)
     }
     if (nav_mode) {
         if (nav_detail) buttons_load_page(&nav_page_detail);
-        else buttons_load_page(&nav_page_1);
+        else buttons_load_page_quiet(&nav_page_1);
     } else {
-        buttons_load_page(&btn_page_1);
+        buttons_load_page_quiet(&btn_page_1);
     }
 }
 
@@ -292,7 +299,7 @@ static void nf_destroy(void)
     nf_list = NULL;
     nf_prev_focus = NULL;
 }
-static void nf_close_cb(button_data_t *d) { (void)d; nf_close(); }
+static void nf_close_cb(button_data_t *d) { (void)d; nf_close(); voice_say_text_fmt("List closed"); }
 
 static void nf_tune_cb(button_data_t *d)
 {
@@ -306,7 +313,7 @@ bool dialog_navtex_vm_toggle(void)
 {
     if (!dialog.run) return false;
     app_info_close();
-    if (nf_frame) nf_close();
+    if (nf_frame) nf_close_cb(NULL);
     else nf_open();
     return true;
 }

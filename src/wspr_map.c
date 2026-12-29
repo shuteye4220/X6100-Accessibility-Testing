@@ -200,6 +200,7 @@ static void select_step(int dir) {
     if (i < 0) return;
     snprintf(sel_call, sizeof(sel_call), "%s", sc_st[i].call);
     redraw(false);
+    map_scene_say(&scene, scene.sel);
 }
 
 bool wspr_map_show(lv_obj_t *parent, lv_obj_t *list, lv_obj_t *waterfall, bool on, void (*on_close)(void),

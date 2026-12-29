@@ -586,10 +586,20 @@ void radio_set_ptt(bool tx) {
     diag_tx_log("PTT", tx);
 }
 
+/* What the modem sends is what the radio's audio path plays: speech would
+ * go out on the air with it. So every modem transmission holds it, here,
+ * whichever app makes it. (Apps with a slot to hit hold it earlier too, as
+ * waiting for the speech to stop can take a moment.) */
 void radio_set_modem(bool tx) {
+    if (tx) {
+        voice_hold(true);
+    }
     diag_tx_note(tx, &diag_cmd_modem);
     WITH_RADIO_LOCK(x6100_control_modem_set(tx));
     diag_tx_log("MODEM", tx);
+    if (!tx) {
+        voice_hold(false);
+    }
 }
 
 void radio_speaker_play(bool on) {

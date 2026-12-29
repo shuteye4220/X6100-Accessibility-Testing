@@ -56,6 +56,7 @@ typedef struct {
     qso_log_search_worked_t worked_type;
     char                    country[24];    /* sender's country, "" if unknown */
     char                    cty_prefix[8];  /* its primary prefix ("DL") */
+    char                    say[80];        /* read aloud instead of text; "": text itself */
 } cell_data_t;
 
 /* Optional dialog-level actions invoked from the table's key handler. */

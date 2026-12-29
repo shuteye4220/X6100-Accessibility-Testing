@@ -26,7 +26,7 @@ These can be put on any long-press key (GEN, APP, KEY, MSG, DFN, DFL) or hand-mi
 - **Speak status**: VFO, band, frequency, mode, filter width, power, and split or frequency lock when on; then the indicator row - AGC, and preamp, attenuator, NR, NB, notch, tuner, RIT/XIT with offsets and Wi-Fi when on - and the other VFO's frequency. ("Radio ready" at start-up says only the first part.)
 - **Speak meters**: S-meter; in CW with CW peak on, how far the received tone is from your key tone ("50 hertz above your tone"); and the power, SWR and ALC of your last transmission.
 - **Speak keys**: the current page's name and what each function key does - handy in windows such as Settings or FT8.
-- **Read decoded**: the last few hundred characters received by the RTTY or CW decoder.
+- **Read decoded**: the last few hundred characters received by the RTTY or CW decoder, or in an app that shows text (JS8, Olivia, PSK31, JTTY, NAVTEX).
 - **Speak time**: the radio's clock and date.
 - **Speak signals**: the three strongest signals in the spectrum shown, each with its frequency, how far from the frequency you are on, and how far over the noise ("1.2 kilohertz above, 22 decibels over the noise"); the spectrum's peak hold counts, so a voice between words is found. Zoom the spectrum in for detail.
 - **Speak memory**: how much memory is free, how much this program uses, and swap: how much is used, and in zram (compressed swap in memory) what it takes once compressed. Handy for seeing how a new app such as JS8 fares.
@@ -93,9 +93,23 @@ APP, pages 3 and 4 (from mainline). There's nothing to read in a picture, so the
 - **Speak here**: SSTV, the status line and progress; WeFax, what the decoder is doing (waiting for a fax, receiving, manual, stopped) and the lines so far.
 - Their lists (saved pictures and faxes, stations, TX pictures) read the row you land on and "3 of 12"; a key whose action shows a message has the message read, not its label.
 
+## The other digital modes (from mainline)
+
+PSK31, Olivia, JTTY, WSPR (with FST4W), NAVTEX, DSC, and FT2 in the FT8 window. How each is used by ear is in [GUIDE.md](GUIDE.md). In common:
+
+- Each opens with its name, band and frequency, in one announcement with its keys.
+- Received text is read in phrases (PSK31, Olivia), a message when it is complete (JTTY), a summary per slot (WSPR), or an announcement per bulletin or call (NAVTEX, DSC), whose text is then read a part at a time.
+- The end of a transmission: "Sent", or "Transmission stopped".
+- **Speak here** gives each one's status. **Speak signals** in PSK31 lists the signals in its own waterfall.
+- The maps (FT8, WSPR) read the station the knob is on, with distance and bearing.
+
+**Nothing is spoken on the air.** Every transmission through the modem, whichever app makes it, holds speech (`radio_set_modem()`), as FT8's and Winlink's already did. Before this, SSTV's did not. Text received up to then is read afterwards.
+
+**OpenVoiceCommand**, mainline's spoken commands, answers through the same speech. The radio stays silent while it listens (`voice_pause()`), or it would hear itself.
+
 ## Winlink (VARA HF)
 
-APP, page 4, **Winlink** (or a long-press key set to "APP Winlink"). Test builds carry the two programs it runs: **xara**, a VARA HF compatible modem, and **Pat**, the Winlink client. Firmware without them says so when you press Start.
+APP, page 6, **Winlink** (or a long-press key set to "APP Winlink"). Test builds carry the two programs it runs: **xara**, a VARA HF compatible modem, and **Pat**, the Winlink client. Firmware without them says so when you press Start.
 
 You use Winlink from Pat's web page, on a phone or computer on the same Wi-Fi: send and read mail, pick a gateway and connect. The radio's window runs the programs and tells you what is happening.
 
@@ -112,12 +126,15 @@ Pat listens for calls too: peer-to-peer messages from other stations arrive whil
 
 ## Making a new app speak
 
-Mainline is adding apps (WSPR, JS8, PSK31, Olivia, WeFax, SSTV). Pieces that cover them with little or no code:
+Mainline keeps adding apps. Pieces that cover them with little or no code:
 
 - Pop-ups (`msg_*_text_fmt`) are spoken already, unless the same action speaks.
 - Received text: anything shown in the decoder panel (`panel_add_text`) is read aloud already, and can be reviewed from a keyboard. An app with its own text window calls `voice_decoder_add(text, false)` from the UI thread.
 - A compose box that is an `lv_textarea` gets typing echo, and the arrows and deletion spoken, with no code.
 - Function keys are read out by "Speak keys" and on page load, from their labels.
+- `digi_voice.h` has what the digital windows share: the opening, the band, the audio frequency under the knob, the end of a transmission, and a reader for long texts.
+- Keying through `radio_set_modem()` keeps speech off the air with no code.
+- A pop-up that changes by itself, faster than it can be said, is made with `msg_update_text_quiet_fmt()`.
 - `voice_say_requested()` speaks a readout asked for by a key, even with Voice mode off.
 - `voice_text.h` makes values speakable: frequencies, bands, labels, S-meter, grid squares, coordinates, decoded text.
 - New key actions for voice go in the 200+ range of `press_action_t`, out of the way of mainline's.
@@ -129,4 +146,4 @@ Mainline is adding apps (WSPR, JS8, PSK31, Olivia, WeFax, SSTV). Pieces that cov
 - **Speech to Bluetooth** (Settings > Voice, last item, off by default): with Bluetooth headphones connected, all speech goes only to them - the radio's speaker or its headphone jack keeps the receiver - and so goes on while transmitting (digital modes, voice messages, headset PTT, Winlink) and recording. Without headphones it is as before. voice_bt.c looks for them every 3 s while it is on; a stream that fails to open (headphones just gone) is said through the radio instead, if that is allowed then.
 - **FT8 / band-switching deadlock**: RESOLVED as of upstream v0.34.2 (gdyuldin's parameter/Subject redesign, see [issue #261](https://github.com/gdyuldin/x6100_gui/issues/261)). No longer an issue on current builds.
 
-Builds up to the upstream v0.34.2 merge were live-tested on real hardware. The merge onto upstream 1.0.x (new Settings layout, Bluetooth, FT8 country/distance display) is not live-tested yet. Feedback welcome.
+Builds up to the upstream v0.34.2 merge were live-tested on real hardware. The merge onto mainline after 1.3.0, and the speech in its new digital modes, are not live-tested yet. Feedback welcome.

@@ -1399,6 +1399,7 @@ static void finish(const char *why)
         state = V_READY;
         listen_gen++;                   /* a start beep still playing won't open the mic */
     }
+    voice_pause(false);                 /* the answer may be spoken */
     if (why) {
         msg_update_text_fmt("#FFA040 OVC: %s", why);
         if (radio_get_state() == RADIO_RX) {    /* nothing to the modulator */
@@ -1443,6 +1444,9 @@ static void listen_start(void)
         return;
     }
     heard_any = false;
+    /* The microphone would hear the radio speak: its own words are not a
+     * command. Until finish(). */
+    voice_pause(true);
     send_byte('S');
     stop_timer();
     state = V_BEEP;
