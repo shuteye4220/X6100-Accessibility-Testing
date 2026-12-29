@@ -10,10 +10,10 @@ window and sound come through to Windows by themselves.
 
 On the air, repeating every minute: FT8 QSOs on 14.074, 7.074 and the other
 usual FT8 frequencies, FT4 on 14.080 and 7.0475, FT2 on 14.084 and 7.062,
-JS8 on 14.078, 7.078 and 3.578, PSK31 on 14.070 and 7.070, Olivia 32/1000
+JS8 on 14.078, 7.078 and 3.578, PSK31 on 14.070 and 7.040, Olivia 32/1000
 on 14.071 and 7.071, JTTY on 14.090 and 21.090, WSPR every even minute on
 14.0956, 7.0386 and 10.1387, an RTTY CQ at 5 s past each minute (dial
-14.087 or 7.040, USB), a NAVTEX forecast on 518 and 4209.5 kHz, and a DSC
+14.087 or 7.043, USB), a NAVTEX forecast on 518 and 4209.5 kHz, and a DSC test
 call on 8414.5 and 2187.5 kHz. Also CW stations, talkers, a beacon on
 14.100 and WWV.
 

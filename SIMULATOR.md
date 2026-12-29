@@ -40,7 +40,7 @@ Digital traffic, each repeating every minute (WSPR every two):
 - **FT2** on 14.084 and 7.062: the FT4 QSOs at FT2's speed.
 - **JS8** (Normal) on 14.078, 7.078 and 3.578: a heartbeat, a CQ, an SNR
   query and its answer, and a three-frame directed message.
-- **PSK31** on 14.070 and 7.070 (on the receiver's 1000 Hz): a CQ, the
+- **PSK31** on 14.070 and 7.040 (on the receiver's 1000 Hz): a CQ, the
   answer and a reply.
 - **Olivia** 32/1000 on 14.071 and 7.071 (centred on 1500 Hz): a CQ and
   the answer.
@@ -50,11 +50,11 @@ Digital traffic, each repeating every minute (WSPR every two):
   minute.
 - **RTTY** (45.45 baud, 170 Hz) once a minute, from 5 s past: a CQ from
   VE3SIM on 14.0878 (dial 14.087 USB, the RTTY app's default 800 Hz
-  centre) and a contest CQ from K1SIM on 7.0408 (dial 7.040).
+  centre) and a contest CQ from K1SIM on 7.0438 (dial 7.043).
 - **NAVTEX** on 518 and 4209.5 kHz: a weather forecast (ZCZC XE01) once a
   minute.
-- **DSC** on 8414.5 and 2187.5 kHz: a routine call from a ship (316012345)
-  to a coast station (003160001) once a minute.
+- **DSC** on 8414.5 and 2187.5 kHz: a test call from a ship (316012345)
+  to a coast station (003160001), safety category, once a minute.
 
 Also: CW stations calling CQ on 14.0255, 14.0312, 7.030, 3.540 and 21.025
 (the CW decoder reads them); talkers on 14.205 and 14.230 (USB), 7.150,

@@ -298,10 +298,11 @@ static void traffic(void) {
     navtex(2.0f, 22,
            "ZCZC XE01\nNAVTEX X6100 SIMULATOR\nWEATHER FORECAST: WIND SW 4, SEA SLIGHT, VISIBILITY GOOD.\nNNNN");
 
-    /* DSC: a ship (316012345) calls a coast station (003160001), routine */
+    /* DSC: a ship (316012345) calls a coast station (003160001): a test
+     * call, safety category, acknowledgement asked for */
     static const int call[] = {120, 0, 31, 60, 0, 10, 108, 31, 60, 12, 34, 50, 118, 126,
                                126, 126, 126, 126, 126, 126, 117};
-    dsc(5.0f, 22, call, (int)(sizeof(call) / sizeof(call[0])), "routine call: 316012345 to coast 003160001");
+    dsc(5.0f, 22, call, (int)(sizeof(call) / sizeof(call[0])), "test call: ship 316012345 to coast 003160001");
 }
 
 /* ---- Checking it with the firmware's decoders --------------------------- */

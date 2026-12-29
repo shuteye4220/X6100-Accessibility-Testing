@@ -230,7 +230,7 @@ static const digi_tx_t digi_txs[] = {
     { DIGI_FSK, 22, 2.000f, 100.000000f, 170.000000f, 915.000000f, 2114, digi_sym_11,
       "ZCZC XE01\nNAVTEX X6100 SIMULATOR\nWEATHER FORECAST: WIND SW 4, SEA SLIGHT, VISIBILITY GOOD.\nNNNN" },
     { DIGI_FSK, 22, 5.000f, 100.000000f, 170.000000f, 915.000000f, 860, digi_sym_12,
-      "routine call: 316012345 to coast 003160001" },
+      "test call: ship 316012345 to coast 003160001" },
 };
 
 static const digi_channel_t digi_channels[DIGI_CH_COUNT] = {
