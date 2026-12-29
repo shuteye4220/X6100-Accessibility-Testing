@@ -16,7 +16,7 @@ on:
       - '**'           # Push events to every tag
     # Fork test builds: a push to this branch builds and releases too.
     branches:
-      - accessibility-additions-build
+      - data2g-build
 
 jobs:
   build:
@@ -132,6 +132,13 @@ jobs:
     # PulseAudio through ALSA's pulse plugin, which Buildroot 2022.11
     # always leaves out: built here. It adds the "pulse" device only; ALSA's
     # default device stays as it is.
+    # Data2G's headless program needs Qt 6's Core and Network, nothing
+    # with a screen.
+    - name: Qt for Data2G
+      run: |
+        printf '%s\n' 'BR2_PACKAGE_QT6=y' 'BR2_PACKAGE_QT6BASE_NETWORK=y' \
+          >> AetherX6100Buildroot/br2_external/configs/X6100_defconfig
+
     - name: ALSA PulseAudio plugin
       run: |
         M=AetherX6100Buildroot/buildroot/package/alsa-plugins/alsa-plugins.mk
@@ -157,6 +164,10 @@ jobs:
     - name: Configure
       run: |
         cd AetherX6100Buildroot && bash ./br_config.sh
+        # Stop now, not an hour on, if Qt was not taken.
+        for o in BR2_PACKAGE_QT6BASE_NETWORK BR2_TOOLCHAIN_USES_GLIBC; do
+          grep -q "^$o=y$" build/.config || { echo "::error title=Configure::$o is not set"; exit 1; }
+        done
 
     # Buildroot fetches U-Boot only from ftp.denx.de (sources.buildroot.net
     # has no copy of 2023.01): when denx is down every build fails after
@@ -207,7 +218,7 @@ jobs:
     # put in the image: three modems - xara (VARA HF; HF, PulseAudio, the
     # registered speeds for VARA licence holders), Mercury and ardopcf
     # (ARDOP) - and Pat (Winlink client). Each pinned to a commit.
-    - name: Winlink programs (xara, Mercury, ardopcf, Pat)
+    - name: Winlink programs (xara, Mercury, ardopcf, Data2G, Pat)
       run: |
         set -euo pipefail
         BR=$GITHUB_WORKSPACE/AetherX6100Buildroot/build
@@ -279,6 +290,27 @@ jobs:
           || fail "Mercury did not build"
         install -m 755 "$RUNNER_TEMP/mercury/mercury" "$BR/target/usr/bin/mercury"
 
+        # Data2G 1.0.0 (Artistic License 2.0), changed by our patch
+        # (.github/data2g): only its headless program, without Hamlib
+        # (Pat keys the radio when it asks), its web page or its GUI
+        fetch_commit "$RUNNER_TEMP/data2g" https://github.com/arodland/Data2G 086bab1a87995e15bc861dfcaead017142faf775 \
+          || fail "Data2G's source could not be fetched"
+        git -C "$RUNNER_TEMP/data2g" apply "$GITHUB_WORKSPACE/x6100_gui/.github/data2g/slow-station.patch" \
+          || fail "Data2G's patch did not apply"
+        (cmake -S "$RUNNER_TEMP/data2g/native" -B "$RUNNER_TEMP/data2g-build" \
+            -DCMAKE_TOOLCHAIN_FILE="$BR/host/share/buildroot/toolchainfile.cmake" -DQT_HOST_PATH="$BR/host" \
+            -DCMAKE_BUILD_TYPE=Release -DDATA2G_BUILD_HOST=ON -DDATA2G_BUILD_QTAUDIO=ON \
+            -DDATA2G_BUILD_GUI=OFF -DDATA2G_BUILD_RIG=OFF -DDATA2G_BUILD_PYMODULE=OFF -DDATA2G_BUILD_TESTS=OFF \
+          && cmake --build "$RUNNER_TEMP/data2g-build" -j"$(nproc)" --target data2g-host) > "$RUNNER_TEMP/data2g.log" 2>&1 \
+          || { grep -E "rror" "$RUNNER_TEMP/data2g.log" | tail -n 8 | cut -c1-600 | sed 's/^/::error title=Data2G::/'
+               fail "Data2G did not build"; }
+        install -m 755 "$RUNNER_TEMP/data2g-build/data2g-host" "$BR/target/usr/bin/data2g-host"
+        # What it needs at run time is in the image
+        for l in $("${CC%gcc}readelf" -d "$BR/target/usr/bin/data2g-host" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
+          find "$BR/target/lib" "$BR/target/usr/lib" -maxdepth 1 -name "$l" | grep -q . || fail "Data2G needs $l, which is not in the image"
+        done
+        ls "$BR"/target/usr/lib/libpulse.so* >/dev/null || fail "libpulse is not in the image: Data2G would have no sound"
+
         # ardopcf reaches the radio's sound through ALSA's PulseAudio device
         test -e "$BR/target/usr/lib/alsa-lib/libasound_module_pcm_pulse.so" \
           || fail "ALSA's PulseAudio plugin is not in the image: ardopcf would have no sound"
@@ -288,7 +320,7 @@ jobs:
             > "$BR/target/usr/share/alsa/alsa.conf.d/50-pulseaudio.conf"
         fi
 
-        for b in xara mercury ardopcf pat; do
+        for b in xara mercury ardopcf data2g-host pat; do
           file "$BR/target/usr/bin/$b"
           file "$BR/target/usr/bin/$b" | grep -q "ARM" || fail "$b is not an ARM program"
         done
@@ -347,8 +379,8 @@ jobs:
       uses: softprops/action-gh-release@v2
       if: startsWith(github.ref, 'refs/heads/')
       with:
-        tag_name: additions-${{ github.run_number }}
-        name: Accessibility additions test build ${{ github.run_number }}
+        tag_name: data2g-${{ github.run_number }}
+        name: Data2G test build ${{ github.run_number }}
         target_commitish: ${{ github.sha }}
         prerelease: true
         files: AetherX6100Buildroot/build/images/sdcard.img.zip
