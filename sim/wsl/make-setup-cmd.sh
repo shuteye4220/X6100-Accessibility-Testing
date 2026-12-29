@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Builds "Get X6100 Simulator.cmd": one file to download and run on
+# Builds "Get-X6100-Simulator.cmd": one file to download and run on
 # Windows. It is a batch file with Get-X6100Sim.ps1 carried after its
 # last line; the batch part writes that out to the user's
 # %LOCALAPPDATA%\X6100Sim-setup and runs it.
@@ -9,7 +9,7 @@
 
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT="${1:-$HERE/Get X6100 Simulator.cmd}"
+OUT="${1:-$HERE/Get-X6100-Simulator.cmd}"
 
 {
 cat <<'BAT'

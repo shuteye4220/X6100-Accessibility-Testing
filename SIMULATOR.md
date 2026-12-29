@@ -68,7 +68,7 @@ The easy way: a ready-made build. GitHub builds the simulator as a WSL2
 distribution of its own each time this branch changes (the "Simulator for
 Windows" workflow) and publishes it as the `simulator-latest` pre-release.
 
-Easiest: download `Get X6100 Simulator.cmd` from that release and run it.
+Easiest: download `Get-X6100-Simulator.cmd` from that release and run it.
 It does everything: installs WSL2 if you don't have it (Windows asks for
 administrator permission, and the first time it may need a restart, after
 which it carries on by itself when you sign in), downloads the simulator
@@ -90,7 +90,7 @@ To update, do the same with a newer download; your settings and logs are
 kept. `Install.cmd -Uninstall` removes it. `README-Windows.txt` in the zip
 has the keys.
 
-(`Get X6100 Simulator.cmd` is `sim/wsl/Get-X6100Sim.ps1` carried inside a
+(`Get-X6100-Simulator.cmd` is `sim/wsl/Get-X6100Sim.ps1` carried inside a
 batch file, made by `sim/wsl/make-setup-cmd.sh`, so it's one file to
 download that runs without changing PowerShell's script policy.)
 
