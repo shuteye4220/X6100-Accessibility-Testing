@@ -76,7 +76,8 @@ and checks it against GitHub's SHA-256, installs it as the WSL
 distribution `X6100Sim` with "X6100 Simulator" in the Start menu and on
 the desktop, and starts it. Run it again whenever you like: it updates
 when there's a newer build, keeping your settings, and otherwise just
-starts the simulator. Options: `-Force` (reinstall), `-NoLaunch`.
+starts the simulator; offline, or if GitHub can't be reached, it starts
+the one you have. Options: `-Force` (reinstall), `-NoLaunch`.
 
 By hand instead:
 

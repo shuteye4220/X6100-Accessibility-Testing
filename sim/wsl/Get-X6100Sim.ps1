@@ -16,7 +16,8 @@
     4. Starts the simulator.
 
     Run it again any time: it only downloads when there's a newer build,
-    and otherwise just starts the simulator.
+    and otherwise just starts the simulator. If GitHub can't be reached
+    (offline), it starts the simulator you already have.
 
 .PARAMETER Force
     Download and reinstall even if the installed build is the latest.
@@ -152,37 +153,52 @@ if (-not (Test-ModernWsl)) {
 # 2. The latest simulator build
 # ---------------------------------------------------------------------
 
-Say "Step 2 of 4: checking for the latest simulator build."
-try {
-    $release = Invoke-RestMethod -UseBasicParsing -Headers @{ "User-Agent" = "X6100Sim-setup" } `
-        -Uri "https://api.github.com/repos/$Repo/releases/tags/$Tag"
-} catch {
-    Fail "couldn't reach GitHub to find the simulator ($($_.Exception.Message)). Check your internet connection and run this again."
-}
-$asset = $release.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
-if (-not $asset) { Fail "the $Tag release has no $AssetName yet." }
-
-# Each build replaces the file, so a new id; the size and checksum to be sure.
-$stamp = "$($asset.id) $($asset.size) $($asset.digest)"
+# Whether the simulator is installed already: if GitHub can't be reached
+# (offline, or GitHub down), that one is started instead.
 $distroThere = (& { $old = [Console]::OutputEncoding
                     try { [Console]::OutputEncoding = [Text.Encoding]::Unicode; & $Wsl --list --quiet 2>$null }
                     finally { [Console]::OutputEncoding = $old } }) |
                ForEach-Object { ($_ -replace "`0", "").Trim() } | Where-Object { $_ -eq $Distro }
-$current = (Test-Path $Installed) -and ((Get-Content -LiteralPath $Installed -Raw).Trim() -eq $stamp)
 
-if ($distroThere -and $current -and -not $Force) {
-    Say "Step 3 of 4: you already have the latest build. Nothing to download."
-} else {
+# Downloads, checks and installs the latest build when there's a newer one.
+# Returns $null when done (or nothing to do), or why it couldn't update.
+function Update-Simulator {
+    Say "Step 2 of 4: checking for the latest simulator build."
+    try {
+        $release = Invoke-RestMethod -UseBasicParsing -Headers @{ "User-Agent" = "X6100Sim-setup" } `
+            -Uri "https://api.github.com/repos/$Repo/releases/tags/$Tag"
+    } catch {
+        return "couldn't reach GitHub ($($_.Exception.Message))"
+    }
+    $asset = $release.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
+    if (-not $asset) { return "the $Tag release has no $AssetName" }
+
+    # Each build replaces the file, so a new id; the size and checksum to be sure.
+    $stamp = "$($asset.id) $($asset.size) $($asset.digest)"
+    $current = (Test-Path $Installed) -and ((Get-Content -LiteralPath $Installed -Raw).Trim() -eq $stamp)
+    if ($distroThere -and $current -and -not $Force) {
+        Say "Step 3 of 4: you already have the latest build. Nothing to download."
+        return $null
+    }
+
     $zip = Join-Path $Work $AssetName
     $mb = [math]::Round($asset.size / 1MB)
     Say "Downloading the simulator: $mb MB. This can take a few minutes."
     Remove-Item -Force -ErrorAction SilentlyContinue $zip
     $curl = Join-Path $env:WINDIR "System32\curl.exe"
     if (Test-Path $curl) {
-        & $curl --location --fail --silent --show-error --retry 3 --output $zip $asset.browser_download_url
-        if ($LASTEXITCODE -ne 0) { Fail "the download failed (curl code $LASTEXITCODE). Run this again to retry." }
+        & $curl --location --fail --silent --show-error --retry 3 --output $zip $asset.browser_download_url | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            Remove-Item -Force -ErrorAction SilentlyContinue $zip
+            return "the download failed (curl code $LASTEXITCODE)"
+        }
     } else {
-        Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $zip
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $zip
+        } catch {
+            Remove-Item -Force -ErrorAction SilentlyContinue $zip
+            return "the download failed ($($_.Exception.Message))"
+        }
     }
 
     # GitHub publishes each file's SHA-256: make sure this is that file.
@@ -191,7 +207,7 @@ if ($distroThere -and $current -and -not $Force) {
         $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
         if ($got -ne $want) {
             Remove-Item -Force $zip
-            Fail "the download doesn't match GitHub's checksum, so it was deleted. Run this again."
+            return "the download doesn't match GitHub's checksum, so it was deleted"
         }
         Say "Download checked."
     }
@@ -206,7 +222,8 @@ if ($distroThere -and $current -and -not $Force) {
     $installer = Join-Path $unpacked "Install-X6100Sim.ps1"
     if (-not (Test-Path $installer)) { Fail "the download has no Install-X6100Sim.ps1." }
 
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Name $Distro -InstallDir $DistroDir
+    # (To the console, not into this function's result.)
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Name $Distro -InstallDir $DistroDir | Out-Host
     if ($LASTEXITCODE -ne 0) {
         Fail "installing it didn't work (see above). If it mentions virtualization, turn on virtualization (SVM or VT-x) in your PC's firmware settings, then run this again."
     }
@@ -215,6 +232,16 @@ if ($distroThere -and $current -and -not $Force) {
     # The distribution is imported; the download isn't needed any more.
     Remove-Item -Recurse -Force -LiteralPath $unpacked
     Remove-Item -Force -LiteralPath $zip
+    return $null
+}
+
+$problem = Update-Simulator
+if ($problem) {
+    if ($distroThere) {
+        Say "Couldn't update: $problem. Starting the simulator you already have."
+    } else {
+        Fail "$problem. Check your internet connection and run this again."
+    }
 }
 
 # ---------------------------------------------------------------------
