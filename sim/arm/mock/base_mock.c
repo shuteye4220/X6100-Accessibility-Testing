@@ -17,6 +17,9 @@
  *  waterfall and S-meter have something to show, and PTT, ATU tuning and
  *  SWR scans behave plausibly.
  *
+ *  The digital traffic repeats every minute: FT8, FT4 and JS8 stations
+ *  working each other, a heartbeat, an RTTY CQ (see the scripts below).
+ *
  *  It also makes the receiver audio the BASE would send to the codec,
  *  demodulated from the same signals for the mode, filter and RF gain set:
  *  real FT8 messages (ft8_lib's encoder) the GUI's FT8 app decodes, Morse
@@ -32,6 +35,8 @@
 #include "aether_radio/x6100_control/control.h"
 
 #include "sim_base.h"
+#include "base_audio.h"
+#include "js8_traffic.h"
 
 #include <ft8lib/constants.h>
 #include <ft8lib/encode.h>
@@ -44,6 +49,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -95,6 +101,9 @@ bool x6100_control_init() {
     pthread_mutex_unlock(&i2c_mutex);
 
     printf("BASE version: %s\n", fw_version);
+
+    /* Before the radio thread starts: the BASE's audio has somewhere to go. */
+    sim_audio_start();
     return true;
 }
 
@@ -196,6 +205,15 @@ bool x6100_base_firmware_upgrade(const char *path, x6100_fw_upgrade_cb notify_cb
     return false;
 }
 
+/* The flow's UART (internal to the library; exported, so here too). */
+bool x6100_uart_open_fd() {
+    return true;
+}
+
+bool x6100_uart_close_fd() {
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Power off: the library signals init (pid 1). Here it closes the     */
 /* simulator instead. control.c is compiled with kill() routed here.  */
@@ -222,13 +240,16 @@ int x6100_sim_kill(pid_t pid, int sig) {
 _Static_assert(sizeof(((x6100_flow_t *)0)->samples) == MAX_SAMPLES * 2 * sizeof(uint16_t),
                "flow packet sample area size");
 
-typedef enum { SIG_FT8, SIG_CW, SIG_SSB, SIG_WWV, SIG_CARRIER } sig_type_t;
+typedef enum { SIG_FT8, SIG_FT4, SIG_JS8, SIG_RTTY, SIG_CW, SIG_SSB, SIG_WWV, SIG_CARRIER } sig_type_t;
+
+/* The modes a band of several stations at audio offsets above the dial. */
+#define IS_DIGITAL(t) ((t) == SIG_FT8 || (t) == SIG_FT4 || (t) == SIG_JS8)
 
 typedef struct {
-    double      freq;       /* Hz, absolute (FT8: audio 0 Hz point = dial) */
+    double      freq;       /* Hz, absolute (FT8, FT4, JS8: the dial; RTTY: centre) */
     sig_type_t  type;
     float       level_db;   /* relative to the noise floor */
-    const char *text;       /* CW message */
+    const char *text;       /* CW and RTTY message */
     uint32_t    seed;
     double      phase;      /* IQ carrier phase */
 
@@ -236,10 +257,14 @@ typedef struct {
     double      aphase[32]; /* per tone: FT8 stations, voice harmonics */
     float       aenv;       /* CW keying envelope */
 
-    /* FT8: each station's tones for the slot it last sent in */
+    /* FT8, FT4: each station's tones for the slot it last sent in */
     long        ft8_slot[6];
-    uint8_t     ft8_tones[6][FT8_NN];
+    uint8_t     ft8_tones[6][FT4_NN];
     bool        ft8_valid[6];
+
+    /* RTTY: the message as mark (1) and space (0), per half bit */
+    uint8_t    *rtty_bits;
+    int         rtty_n;
 } sim_signal_t;
 
 static sim_signal_t signals[] = {
@@ -250,14 +275,21 @@ static sim_signal_t signals[] = {
     { 14205000, SIG_SSB, 32, NULL, 4 },
     { 14230000, SIG_SSB, 24, NULL, 5 },
     { 14100000, SIG_CARRIER, 14, NULL, 6 },   /* NCDXF beacon slot */
+    { 14080000, SIG_FT4, 20, NULL, 24 },
+    { 14078000, SIG_JS8, 20, NULL, 25 },
+    { 14085800, SIG_RTTY, 26, "RYRYRY CQ CQ CQ DE VE3SIM VE3SIM PSE K", 26 },
     /* 40 m */
     { 7074000, SIG_FT8, 26, NULL, 7 },
     { 7030000, SIG_CW, 28, "CQ CQ DE VA3SIM VA3SIM K", 8 },
+    { 7047500, SIG_FT4, 22, NULL, 27 },
+    { 7078000, SIG_JS8, 22, NULL, 28 },
+    { 7040800, SIG_RTTY, 24, "CQ TEST DE K1SIM K1SIM TEST", 29 },
     { 7150000, SIG_SSB, 34, NULL, 9 },
     { 7188000, SIG_SSB, 22, NULL, 10 },
     /* 80 m */
     { 3573000, SIG_FT8, 24, NULL, 11 },
     { 3540000, SIG_CW, 26, "CQ DE W2SIM W2SIM K", 12 },
+    { 3578000, SIG_JS8, 20, NULL, 30 },
     { 3750000, SIG_SSB, 30, NULL, 13 },
     /* 30, 17, 15, 12, 10 m FT8 */
     { 10136000, SIG_FT8, 20, NULL, 14 },
@@ -358,51 +390,203 @@ static bool cw_key_down(const char *text, double t) {
 /* ---- FT8 ---------------------------------------------------------- */
 
 /* Six stations per FT8 frequency, three in even slots and three in odd,
- * working each other (more or less) through a QSO every four slots. */
-static const char *ft8_script[6][4] = {
-    { "CQ VE3SIM FN25",     "VE7SIM VE3SIM -12",  "VE7SIM VE3SIM RR73", "CQ VE3SIM FN25" },
-    { "CQ K1SIM FN42",      "CQ K1SIM FN42",      "G4SIM K1SIM -15",    "G4SIM K1SIM RR73" },
-    { "VA3SIM W2SIM FN20",  "VA3SIM W2SIM R-09",  "VA3SIM W2SIM 73",    "CQ W2SIM FN20" },
-    { "VE3SIM VE7SIM CN89", "VE3SIM VE7SIM R-07", "VE3SIM VE7SIM 73",   "CQ VE7SIM CN89" },
-    { "W2SIM VA3SIM -09",   "W2SIM VA3SIM RR73",  "CQ VA3SIM FN15",     "CQ VA3SIM FN15" },
-    { "CQ G4SIM IO91",      "K1SIM G4SIM IO91",   "K1SIM G4SIM R-11",   "K1SIM G4SIM 73" },
+ * in three QSOs. Each sends two of its lines a minute (one each in its two
+ * slots), so the band repeats every minute. */
+static const char *ft8_script[6][2] = {
+    /* even slots */
+    { "CQ VE3SIM FN25",     "VE7SIM VE3SIM -12" },
+    { "CQ K1SIM FN42",      "W2SIM K1SIM -15" },
+    { "G4SIM VA3SIM RR73",  "CQ VA3SIM FN15" },
+    /* odd slots */
+    { "VE3SIM VE7SIM CN89", "VE3SIM VE7SIM R-07" },
+    { "K1SIM W2SIM FN20",   "K1SIM W2SIM R-09" },
+    { "VA3SIM G4SIM 73",    "VA3SIM G4SIM IO91" },
 };
 
-#define FT8_START   0.5     /* s into the slot, as WSJT-X */
+/* Four stations per FT4 frequency (7.5 s slots: eight a minute), two QSOs
+ * from CQ to 73 each minute. */
+static const char *ft4_script[4][4] = {
+    /* even slots */
+    { "CQ VE3SIM FN25",    "K1SIM VE3SIM -05",  "K1SIM VE3SIM RR73", "CQ VE3SIM FN25" },
+    { "CQ W2SIM FN20",     "CQ W2SIM FN20",     "G4SIM W2SIM -11",   "G4SIM W2SIM RR73" },
+    /* odd slots */
+    { "VE3SIM K1SIM FN42", "VE3SIM K1SIM R-08", "VE3SIM K1SIM 73",   "CQ K1SIM FN42" },
+    { "CQ G4SIM IO91",     "W2SIM G4SIM IO91",  "W2SIM G4SIM R-06",  "CQ G4SIM IO91" },
+};
 
-/* Audio offset above the dial of station st on this FT8 frequency. */
-static double ft8_offset(const sim_signal_t *s, int st) {
-    return 300.0 + st * 410.0 + (s->seed * 37u + st * 13u) % 97u;
+/* The three slotted modes: slot length, start into the slot (as WSJT-X
+ * and JS8Call send), symbol length, tone spacing, symbols. */
+typedef struct {
+    double slot_s, start_s, symbol_s, spacing_hz;
+    int    nn;
+    int    stations; /* FT8, FT4: stations per frequency */
+} dig_mode_t;
+
+static const dig_mode_t dig_ft8 = { FT8_SLOT_TIME, 0.5, FT8_SYMBOL_PERIOD, 6.25, FT8_NN, 6 };
+static const dig_mode_t dig_ft4 = { FT4_SLOT_TIME, 0.5, FT4_SYMBOL_PERIOD, 1.0 / FT4_SYMBOL_PERIOD, FT4_NN, 4 };
+static const dig_mode_t dig_js8 = { 15.0, 0.5, 0.160, 6.25, JS8_NN, 0 };
+
+static const dig_mode_t *dig_mode(const sim_signal_t *s) {
+    return s->type == SIG_FT4 ? &dig_ft4 : (s->type == SIG_JS8 ? &dig_js8 : &dig_ft8);
 }
 
-/* The tones station st sends in slot slot_n, or NULL if it is listening
- * (even-slot stations 0-2, odd-slot 3-5). */
+/* Audio offset above the dial of FT8/FT4 station st on this frequency. */
+static double ft8_offset(const sim_signal_t *s, int st) {
+    double step = s->type == SIG_FT4 ? 450.0 : 410.0;
+    return 300.0 + st * step + (s->seed * 37u + st * 13u) % 97u;
+}
+
+static float ft8_level(const sim_signal_t *s, int st) {
+    return s->level_db - st * 2.5f;
+}
+
+/* The tones FT8/FT4 station st sends in slot slot_n, or NULL if it is
+ * listening (the first half of the stations in even slots, the rest odd). */
 static const uint8_t *ft8_tones(sim_signal_t *s, int st, long slot_n) {
-    if ((slot_n & 1) != (st >= 3)) return NULL;
+    const bool ft4  = s->type == SIG_FT4;
+    const int  half = dig_mode(s)->stations / 2;
+
+    if ((slot_n & 1) != (st >= half)) return NULL;
     if (s->ft8_valid[st] && s->ft8_slot[st] == slot_n) return s->ft8_tones[st];
 
     ftx_message_t msg;
-    const char   *text = ft8_script[st][(slot_n / 2) % 4];
+    const char   *text = ft4 ? ft4_script[st][(slot_n / 2) % 4] : ft8_script[st][(slot_n / 2) % 2];
     if (ftx_message_encode(&msg, NULL, text) != FTX_MESSAGE_RC_OK) {
         return NULL;
     }
-    ft8_encode(msg.payload, s->ft8_tones[st]);
+    if (ft4) {
+        ft4_encode(msg.payload, s->ft8_tones[st]);
+    } else {
+        ft8_encode(msg.payload, s->ft8_tones[st]);
+    }
     s->ft8_slot[st] = slot_n;
     s->ft8_valid[st] = true;
     return s->ft8_tones[st];
 }
 
-/* Which FT8 symbol is on the air at time t (UTC seconds), or -1. */
-static int ft8_symbol(double t, long *slot_n) {
-    *slot_n = (long)floor(t / FT8_SLOT_TIME);
-    double in = t - *slot_n * (double)FT8_SLOT_TIME - FT8_START;
-    if (in < 0.0) return -1;
-    int sym = (int)(in / FT8_SYMBOL_PERIOD);
-    return sym < FT8_NN ? sym : -1;
+/* One tone of one station on the air. */
+typedef struct {
+    double f;        /* Hz above the dial (the signal's freq) */
+    float  level_db; /* above the noise, as level_db */
+    int    ph;       /* its receiver audio phase: aphase[ph] */
+} dig_tone_t;
+
+#define DIG_MAX 8
+
+/* The stations sending on a digital frequency at time t (UTC seconds):
+ * each one's tone now. */
+static int dig_tones_at(sim_signal_t *s, double t, dig_tone_t *out) {
+    const dig_mode_t *m      = dig_mode(s);
+    long              slot_n = (long)floor(t / m->slot_s);
+    double            in     = t - slot_n * m->slot_s - m->start_s;
+
+    if (in < 0.0) return 0;
+    int sym = (int)(in / m->symbol_s);
+    if (sym >= m->nn) return 0;
+
+    int n = 0;
+    if (s->type == SIG_JS8) {
+        /* The minute's traffic (js8_traffic.h), one slot of it. */
+        int slot = (int)(slot_n % JS8_TRAFFIC_SLOTS);
+        for (size_t k = 0; k < JS8_NUM_FRAMES && n < DIG_MAX; k++) {
+            const js8_frame_t *fr = &js8_frames[k];
+            if (fr->slot != slot) continue;
+            out[n].f        = fr->offset_hz + fr->tones[sym] * m->spacing_hz;
+            out[n].level_db = s->level_db + (float)fr->level_db - 20.0f;
+            out[n].ph       = 8 + (int)k % 24;
+            n++;
+        }
+        return n;
+    }
+    for (int st = 0; st < m->stations && n < DIG_MAX; st++) {
+        const uint8_t *tones = ft8_tones(s, st, slot_n);
+        if (!tones) continue;
+        out[n].f        = ft8_offset(s, st) + tones[sym] * m->spacing_hz;
+        out[n].level_db = ft8_level(s, st);
+        out[n].ph       = st;
+        n++;
+    }
+    return n;
 }
 
-static float ft8_level(const sim_signal_t *s, int st) {
-    return s->level_db - st * 2.5f;
+/* ---- RTTY ---------------------------------------------------------- */
+
+/* 45.45 baud, 170 Hz shift, Baudot (ITA2): mark is the higher frequency.
+ * The message goes out once a minute, from 5 s past, with a second of
+ * mark before it. */
+#define RTTY_BAUD   45.45
+#define RTTY_SHIFT  170.0
+#define RTTY_START  5.0
+
+static const char rtty_letters[32] = "\0E\nA SIU\rDRJNFCKTZLWHYPQOBG\0MXV\0";
+static const char rtty_figures[32] = "\0" "3\n- \a87\r$4',!:(5\")2#6019?&\0./;\0";
+#define RTTY_LTRS 31
+#define RTTY_FIGS 27
+
+static void rtty_put_char(uint8_t *bits, int *n, int code) {
+    bits[(*n)++] = 0; /* start: a bit of space */
+    bits[(*n)++] = 0;
+    for (int b = 0; b < 5; b++) {
+        uint8_t v = (code >> b) & 1;
+        bits[(*n)++] = v;
+        bits[(*n)++] = v;
+    }
+    for (int h = 0; h < 3; h++) bits[(*n)++] = 1; /* 1.5 stop bits of mark */
+}
+
+static int rtty_code(char c, bool *figs) {
+    for (int i = 0; i < 32; i++) {
+        if (i == RTTY_LTRS || i == RTTY_FIGS || i == 0) continue;
+        if (rtty_letters[i] == c) return (*figs && c != ' ' && c != '\n' && c != '\r') ? -(i + 1) : i;
+        if (rtty_figures[i] == c) return *figs ? i : -(i + 1 + 32);
+    }
+    return -100;
+}
+
+/* The message as half bits, built once. */
+static void rtty_build(sim_signal_t *s) {
+    size_t   len  = strlen(s->text);
+    /* Each character 15 half bits, with a shift before it at most. */
+    int      max  = (int)(len * 2 + 4) * 15 + 120;
+    uint8_t *bits = malloc((size_t)max);
+    int      n    = 0;
+    bool     figs = false;
+
+    if (!bits) return;
+    for (int i = 0; i < 90; i++) bits[n++] = 1; /* about a second of mark */
+    rtty_put_char(bits, &n, RTTY_LTRS);
+    for (size_t i = 0; i < len; i++) {
+        int code = rtty_code(s->text[i], &figs);
+        if (code == -100) continue;
+        if (code < -32) { /* a figure while in letters */
+            rtty_put_char(bits, &n, RTTY_FIGS);
+            figs = true;
+            code = -code - 1 - 32;
+        } else if (code < 0) { /* a letter while in figures */
+            rtty_put_char(bits, &n, RTTY_LTRS);
+            figs = false;
+            code = -code - 1;
+        }
+        rtty_put_char(bits, &n, code);
+    }
+    rtty_put_char(bits, &n, 8); /* CR LF */
+    rtty_put_char(bits, &n, 2);
+    for (int i = 0; i < 20; i++) bits[n++] = 1;
+    s->rtty_bits = bits;
+    s->rtty_n    = n;
+}
+
+/* The RTTY station's frequency now, above its centre (+85 mark, -85
+ * space), or false while it isn't sending. */
+static bool rtty_shift_at(sim_signal_t *s, double t, double *shift) {
+    if (!s->rtty_bits) rtty_build(s);
+    if (!s->rtty_bits) return false;
+    double in = fmod(t, 60.0) - RTTY_START;
+    if (in < 0.0) return false;
+    long h = (long)(in * RTTY_BAUD * 2.0);
+    if (h >= s->rtty_n) return false;
+    *shift = s->rtty_bits[h] ? RTTY_SHIFT / 2.0 : -RTTY_SHIFT / 2.0;
+    return true;
 }
 
 /* ---- Voice --------------------------------------------------------- */
@@ -479,20 +663,29 @@ static void add_signal(sim_signal_t *s, double center, double rate, double t0, f
         break;
     }
 
-    case SIG_FT8: {
-        /* The stations' real FT8 signals: 79 8-FSK symbols of 160 ms with
-         * 6.25 Hz between tones, from 0.5 s into the 15 s slot. */
+    case SIG_FT8:
+    case SIG_FT4:
+    case SIG_JS8: {
+        /* The stations' real signals (8-FSK, FT4 4-FSK), at their audio
+         * offsets above the dial, in their slots. */
         if (fabs(off + 1500.0) > HALF_SPAN) return;
-        long slot_n;
-        int  sym = ft8_symbol(t0, &slot_n);
-        if (sym < 0) return;
-        for (int st = 0; st < 6; st++) {
-            const uint8_t *tones = ft8_tones(s, st, slot_n);
-            if (!tones) continue;
-            double f = off + ft8_offset(s, st) + tones[sym] * 6.25;
-            float  a = noise_amp * powf(10.0f, ft8_level(s, st) / 20.0f);
+        dig_tone_t d[DIG_MAX];
+        int        nd = dig_tones_at(s, t0, d);
+        for (int k = 0; k < nd; k++) {
+            double f = off + d[k].f;
+            float  a = noise_amp * powf(10.0f, d[k].level_db / 20.0f);
             add_tone(out, n, a, fmod(t0 * 2.0 * M_PI * f, 2.0 * M_PI), 2.0 * M_PI * f * dt);
         }
+        break;
+    }
+
+    case SIG_RTTY: {
+        if (fabs(off) > HALF_SPAN) return;
+        double sh;
+        if (!rtty_shift_at(s, t0, &sh)) return;
+        double f = off + sh;
+        float  a = noise_amp * powf(10.0f, s->level_db / 20.0f);
+        add_tone(out, n, a, fmod(t0 * 2.0 * M_PI * f, 2.0 * M_PI), 2.0 * M_PI * f * dt);
         break;
     }
 
@@ -677,7 +870,7 @@ static void rx_audio(bool tx, uint32_t dial, x6100_mode_t mode, uint32_t tone, d
         double        off = s->freq - (double)dial;
         float         amp = 0.05f * powf(10.0f, s->level_db / 20.0f);
 
-        if (fabs(off) > (s->type == SIG_FT8 ? 9000.0 : 6000.0)) continue;
+        if (fabs(off) > (IS_DIGITAL(s->type) ? 9000.0 : 6000.0)) continue;
 
         switch (s->type) {
         case SIG_CARRIER:
@@ -699,24 +892,42 @@ static void rx_audio(bool tx, uint32_t dial, x6100_mode_t mode, uint32_t tone, d
             break;
         }
 
-        case SIG_FT8: {
+        case SIG_FT8:
+        case SIG_FT4:
+        case SIG_JS8: {
             if (am || fm) break;
-            float st_amp[6];
-            for (int st = 0; st < 6; st++) {
-                st_amp[st] = 0.05f * powf(10.0f, ft8_level(s, st) / 20.0f);
-            }
+            /* The tones looked up each millisecond (FT4's symbols are 48 ms):
+             * this runs on the emulated CPU. */
+            dig_tone_t d[DIG_MAX];
+            double     af[DIG_MAX];
+            float      a[DIG_MAX];
+            int        nd = 0;
             for (int i = 0; i < AUDIO_N; i++) {
-                long slot_n;
-                int  sym = ft8_symbol(ta + i * AUDIO_DT, &slot_n);
-                if (sym < 0) continue;
-                for (int st = 0; st < 6; st++) {
-                    const uint8_t *tones = ft8_tones(s, st, slot_n);
-                    if (!tones) continue;
-                    double rf_f = s->freq + ft8_offset(s, st) + tones[sym] * 6.25;
-                    double af = demod_freq(rf_f, dial, mode, tone);
-                    if (af <= 0.0 || af > 8000.0) continue;
-                    add_sine(raw, i, st_amp[st], &s->aphase[st], af);
+                if (i % 48 == 0) {
+                    nd = dig_tones_at(s, ta + i * AUDIO_DT, d);
+                    for (int k = 0; k < nd; k++) {
+                        af[k] = demod_freq(s->freq + d[k].f, dial, mode, tone);
+                        a[k]  = 0.05f * powf(10.0f, d[k].level_db / 20.0f);
+                    }
                 }
+                for (int k = 0; k < nd; k++) {
+                    if (af[k] <= 0.0 || af[k] > 8000.0) continue;
+                    add_sine(raw, i, a[k], &s->aphase[d[k].ph], af[k]);
+                }
+            }
+            break;
+        }
+
+        case SIG_RTTY: {
+            if (am || fm) break;
+            /* Looked up each half millisecond (a half bit is 11 ms). */
+            double af = -1.0;
+            for (int i = 0; i < AUDIO_N; i++) {
+                if (i % 24 == 0) {
+                    double sh;
+                    af = rtty_shift_at(s, ta + i * AUDIO_DT, &sh) ? demod_freq(s->freq + sh, dial, mode, tone) : -1.0;
+                }
+                if (af > 0.0 && af < 8000.0) add_sine(raw, i, amp, &s->aphase[0], af);
             }
             break;
         }

@@ -87,12 +87,17 @@ if ((Get-Distros) -contains $Name) {
     Say "Updating the existing $Name. Saving your simulator settings first."
     $wslBackup = ConvertTo-WslPath $backup
     # --exec: run these directly, with no Linux shell in between.
-    & $wsl -d $Name --exec pkill -TERM -x x6100_gui
+    # The GUI (the firmware's, under QEMU) saves its settings on SIGTERM.
+    & $wsl -d $Name --exec pkill -TERM -f "^/[.]x6100-sim/qemu-arm"
     Start-Sleep -Seconds 1
     & $wsl -d $Name --exec test -d /root/.local/share/x6100-sim
     if ($LASTEXITCODE -eq 0) {
         Remove-Item -Force -ErrorAction SilentlyContinue $backup
-        & $wsl -d $Name --exec tar -C /root/.local/share --exclude=x6100-sim/sd/wslg -czf $wslBackup x6100-sim
+        # Settings, logs and downloaded firmware images; not the unpacked
+        # images (made again from the downloads) or the old wslg folder.
+        & $wsl -d $Name --exec tar -C /root/.local/share --exclude=x6100-sim/sd/wslg `
+            --exclude="x6100-sim/firmware/????????????????" --exclude=x6100-sim/firmware/current `
+            --exclude="x6100-sim/firmware/.unpack.*" -czf $wslBackup x6100-sim
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path $backup)) {
             Say "Couldn't save your simulator settings (tar code $LASTEXITCODE), so the installed"
             Say "simulator was left as it is. Nothing was changed."

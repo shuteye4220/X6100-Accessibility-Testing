@@ -1,168 +1,151 @@
-# Desktop simulator
+# X6100 simulator
 
-Runs this firmware's GUI in a window on a PC, with its speech, so you can
-show or test the accessibility work without the radio. It is the real GUI
-code, built for x86 Linux. What the radio's hardware would do is stood in
-for:
+Runs the radio's firmware on a PC, in a window, with its speech, so you can
+show or test the accessibility work without the radio. It runs the
+firmware's **own SD card image**, as released (for example `additions-60`):
+nothing of the firmware is rebuilt, so the simulator always shows exactly
+what a release does, and a new release needs no new simulator.
 
-- **The BASE board** (`sim/mock/base_mock.c`): the GUI's settings land in
-  the same registers they would on the radio (the Aether control library's
-  own `control.c` is compiled unchanged on top of it). It sends the IQ
-  sample flow of a patched BASE (R2RFE r13): band noise and simulated
-  activity on the HF bands, including FT8 near the usual dial frequencies,
-  CW stations calling CQ, SSB talkers, a beacon carrier on 14.100 and WWV
-  on 5, 10 and 15 MHz. The spectrum, waterfall and S-meter are the
-  firmware's own DSP working on that. PTT, the ATU (it tunes in 1.5 s and
-  reports the SWR) and SWR scans behave plausibly, on a simulated antenna
-  resonant mid-band.
-- **Receiver audio**: the simulated BASE also demodulates those signals
-  for the mode, filter and RF gain you set, with an AGC, and plays them at
-  the VOL setting through your PC's sound (`sim/sim_audio.c`). The GUI
-  gets the same audio as it would from the radio's codec, so its decoders
-  work: the FT8 stations send real FT8 messages (CQs and QSOs between
-  made-up calls like VE3SIM and G4SIM), which the FT8 app decodes and
-  announces, and the CW decoder reads the CW stations. Tuning off a station
-  changes its pitch, as on the air; on LSB and USB the wrong sideband is
-  silent. CW keying gives a sidetone.
-- **The screen, buttons and knobs** (`sim/sim_platform.c`): an SDL window,
-  and your keyboard (see the keys below).
-- **Speech** is the firmware's own RHVoice, through your PC's sound. Every
-  phrase is also printed in the terminal as `x6100-sim speech: ...`.
+The image's programs are ARM code; QEMU's user-mode translator runs them on
+the PC. Only the radio's hardware is stood in for:
 
-Where to listen: FT8 on 14.074, 7.074 and the other usual FT8 frequencies
-(or just open the FT8 app); CW on 14.0255, 14.0312, 7.030, 3.540 and
-21.025; talkers on 14.205 and 14.230 (USB), 7.150, 7.188 and 3.750 (LSB);
-WWV on 5, 10 and 15 MHz (AM).
+- **The BASE board** (`sim/arm/mock/`): in place of the image's Aether
+  control library, the same library's own `control.c` on a simulated
+  board. The GUI's settings land in the same registers they would on the
+  radio. It sends the IQ sample flow of a patched BASE (R2RFE r13): band
+  noise and activity on the HF bands, so the spectrum, waterfall and
+  S-meter are the firmware's own DSP working on it. PTT, the ATU (tunes in
+  1.5 s and reports the SWR) and SWR scans behave plausibly.
+- **Receiver audio**: the simulated BASE also demodulates those signals for
+  the mode, filter and RF gain you set, with an AGC, and plays them at the
+  VOL setting. The GUI captures it through the radio's own sound device
+  names, as from the codec, so its decoders work on it.
+- **The screen, buttons and knobs**: a small library preloaded into the
+  GUI (`sim/arm/shim.c`) takes the place of its display driver and keeps
+  the two planes it draws in shared memory; the viewer window
+  (`sim/viewer/`) shows them and turns your keys into the radio's button
+  and knob events.
+- **Sound**: a private PulseAudio server with the codec's devices under
+  their names on the radio; the speaker goes to your PC's sound.
+- **Speech** is the firmware's own RHVoice (or eSpeak, in the espeak
+  builds), through your PC's sound.
 
-Not simulated: RTTY stations, Wi-Fi, Bluetooth, GPS, USB CAT and BASE
-firmware upgrades. Network CAT works with `--network` (see below).
+## What's on the air
 
-Works on Linux (tested on Ubuntu 24.04; Arch should be the same) and on
-Windows 10 or 11 through WSL2.
+Digital traffic repeats every minute:
 
-## Building
+- **FT8** on 14.074, 7.074, 3.573, 10.136, 18.100, 21.074, 24.915 and
+  28.074: six stations in three QSOs (CQs, reports, RR73s).
+- **FT4** on 14.080 and 7.0475: two QSOs from CQ to 73 each minute.
+- **JS8** (Normal) on 14.078, 7.078 and 3.578: a heartbeat, a CQ, an SNR
+  query and its answer, and a three-frame directed message.
+- **RTTY** (45.45 baud, 170 Hz) once a minute, from 5 s past: a CQ from
+  VE3SIM on 14.0858 (dial 14.085 USB, the RTTY app's default 800 Hz
+  centre) and a contest CQ from K1SIM on 7.0408 (dial 7.040).
 
-### Arch Linux
+Also: CW stations calling CQ on 14.0255, 14.0312, 7.030, 3.540 and 21.025
+(the CW decoder reads them); talkers on 14.205 and 14.230 (USB), 7.150,
+7.188 and 3.750 (LSB); a beacon carrier on 14.100; WWV on 5, 10 and 15 MHz
+(AM). Tuning off a station changes its pitch; the wrong sideband is silent.
 
-```sh
-sudo pacman -S --needed base-devel git cmake scons autoconf sdl2 libnm dbus-glib \
-    sqlite libpng gpsd libsndfile systemd-libs libpulse alsa-lib bluez-libs \
-    libxkbcommon libdrm xkeyboard-config util-linux iproute2
-```
+The FT8, FT4 and RTTY lines are in `sim/arm/mock/base_mock.c`. The JS8
+traffic is in `sim/tools/js8_traffic_gen.cpp`: the firmware's own JS8
+engine encodes it into `sim/arm/mock/js8_traffic.h`
+(`sim/tools/make-js8-traffic.sh` makes it again after a change).
 
-liquid-dsp is only in the AUR; if you don't have it, the build script
-builds it for you.
+Not simulated: SSTV, WEFAX and SITOR-B stations, Wi-Fi, Bluetooth, GPS,
+USB CAT and BASE firmware upgrades. Programs the firmware starts itself
+(shell commands, Winlink's modems) don't run, so Winlink can't connect.
+Network CAT works with `--network`.
 
-### Ubuntu or Debian (and WSL2)
+Works on Linux and on Windows 10 or 11 through WSL2.
 
-```sh
-sudo apt install build-essential git cmake scons autoconf pkg-config libsdl2-dev \
-    libnm-dev libdbus-glib-1-dev libsqlite3-dev sqlite3 libpng-dev libgps-dev \
-    libsndfile1-dev libudev-dev libpulse-dev libasound2-dev libbluetooth-dev \
-    libxkbcommon-dev libdrm-dev libliquid-dev util-linux iproute2
-```
+## Windows
 
-### Windows
+Download `Get-X6100-Simulator.cmd` from the repository's
+"simulator-latest" release and run it. It installs WSL2 if needed (one
+restart), the simulator, and a Start menu and desktop shortcut, then
+starts it. Run it again to update; your settings are kept. Details:
+`sim/wsl/README-Windows.txt`.
 
-The easy way: a ready-made build. GitHub builds the simulator as a WSL2
-distribution of its own each time this branch changes (the "Simulator for
-Windows" workflow) and publishes it as the `simulator-latest` pre-release.
+## Linux
 
-Easiest: download `Get-X6100-Simulator.cmd` from that release and run it.
-It does everything: installs WSL2 if you don't have it (Windows asks for
-administrator permission, and the first time it may need a restart, after
-which it carries on by itself when you sign in), downloads the simulator
-and checks it against GitHub's SHA-256, installs it as the WSL
-distribution `X6100Sim` with "X6100 Simulator" in the Start menu and on
-the desktop, and starts it. Run it again whenever you like: it updates
-when there's a newer build, keeping your settings, and otherwise just
-starts the simulator; offline, or if GitHub can't be reached, it starts
-the one you have. Options: `-Force` (reinstall), `-NoLaunch`.
+Needs: `qemu-user-static` (its static `qemu-arm-static`), PulseAudio or
+PipeWire's pulse server, `pulseaudio` (the daemon, for the private
+server) and `pactl`, `e2fsprogs` (debugfs), `unzip`, `curl`, `jq`,
+`sqlite3`, `util-linux`, SDL2. To build: `gcc`, `gcc-arm-linux-gnueabihf`,
+`libsdl2-dev`, `git`.
 
-By hand instead:
-
-1. If you don't have WSL2: in PowerShell as administrator run
-   `wsl --install`, and restart when it asks. You don't need to set up a
-   Linux distribution.
-2. Download `X6100-Simulator-Windows.zip` from the same release, unzip it
-   to a folder of its own, and run `Install.cmd` there.
-
-To update, do the same with a newer download; your settings and logs are
-kept. `Install.cmd -Uninstall` removes it. `README-Windows.txt` in the zip
-has the keys.
-
-(`Get-X6100-Simulator.cmd` is `sim/wsl/Get-X6100Sim.ps1` carried inside a
-batch file, made by `sim/wsl/make-setup-cmd.sh`, so it's one file to
-download that runs without changing PowerShell's script policy.)
-
-To build it yourself instead: in PowerShell as administrator run
-`wsl --install -d Ubuntu-24.04`, then in Ubuntu follow the Ubuntu steps
-above and the build below. Work in your Ubuntu home folder (`~`), not
-under `/mnt/c`: building there is much slower.
-
-WSL2's built-in display and sound (WSLg) open the simulator's window on
-your Windows desktop and play its speech through Windows. NVDA won't read
-the window itself (it is a Linux window), but you don't need it to: the
-firmware speaks for itself, and the speech is also written to the Ubuntu
-terminal, which NVDA reads as usual.
-
-### The build
+Ubuntu or Debian:
 
 ```sh
-git clone https://github.com/shuteye4220/X6100-Accessibility-Testing.git
-cd X6100-Accessibility-Testing
-git checkout desktop-simulator
-./sim/build.sh
+sudo apt install qemu-user-static pulseaudio pulseaudio-utils e2fsprogs unzip curl jq \
+    sqlite3 libsdl2-dev gcc-arm-linux-gnueabihf git
+sim/build.sh            # into build-sim/
+sim/x6100-sim           # downloads the newest additions-NN image and starts it
 ```
 
-The first time, this takes several minutes: it builds RHVoice and ft8_lib
-at the radio's versions (and liquid-dsp if needed) into `sim/.deps`, then
-the simulator into `build-sim`. Nothing is installed system-wide. Run it
-again after pulling changes; it only rebuilds what changed.
+Arch: `qemu-user-static`, `pulseaudio` (or `pipewire-pulse` plus
+`pulseaudio` for the daemon), `e2fsprogs`, `unzip`, `curl`, `jq`,
+`sqlite`, `sdl2`, and an `arm-linux-gnueabihf` toolchain from the AUR to
+build.
+
+To install somewhere: `sim/install.sh DEST build-sim /usr/bin/qemu-arm-static`.
 
 ## Running
 
-```sh
-./sim/x6100-sim
+```
+x6100-sim [--firmware latest|TAG|FILE] [--offline] [--scale N] [--network] [--reset]
 ```
 
-Speech is on from the start (Settings > Voice: Always). Close the window,
-or press Ctrl+C in the terminal, to stop; settings are kept for next time.
+- `--firmware latest` (the default): the newest `additions-NN` release of
+  the repository; without a connection, the firmware used last. `TAG`:
+  that release, for example `espeak-59`. `FILE`: an image of your own,
+  `sdcard.img` or `sdcard.img.zip`.
+- `--offline`: don't look on GitHub; the firmware used last.
+- `--scale 2`: a window twice the radio's 800 x 480 (for videos).
+- `--reset`: start again from the image's default settings.
+- `--network`: share the PC's network: the GUI then listens on UDP ports
+  50001 to 50003 for network CAT (wfview and the like) and sends FT8
+  decodes over UDP, as the radio does.
 
-Options:
+Each image is unpacked once (about 400 MB) into
+`~/.local/share/x6100-sim/firmware/`; the newest three are kept. Settings,
+logs and recordings are in `~/.local/share/x6100-sim/sd`, the radio's SD
+card data partition. Speech is on from the start (Settings > Voice:
+Always). The console shows the simulator's messages and the GUI's log;
+the simulator's window itself isn't readable by a screen reader.
 
-- `--scale 2`: a window twice the radio's 800 x 480 (1 to 4), sharper for
-  video.
-- `--network`: share the PC's network (see Sandbox below).
-- `--reset`: start again from the default settings.
+Close the window, press Ctrl+C in the console, or hold Alt+P (power off):
+the GUI saves its settings and stops.
 
 ## Keys
 
-Hold **Alt** with these for the radio's own controls:
+Hold Alt with these for the radio's controls:
 
-- Main tuning knob: Up and Down arrows (with Shift, ten steps at a time).
-  The mouse wheel turns it too.
-- VOL knob: Left and Right arrows. Press it: Home.
-- MFK knob: Page Up and Page Down. Press it: End.
-- Front panel: G for GEN, A for APP, K for KEY, M for MSG, D for DFN,
-  L for DFL, 1 to 5 for F1 to F5, Z for LOCK, P for POWER.
-- Top: T for PTT, comma and period for band down and up, Q for AM/FM,
-  C for CW, S for SSB, B for A/B, R for PRE, U for ATU, V for V/M,
-  N for AGC, F for FST.
-- H: the simulator speaks this list.
+| Keys | Radio |
+| --- | --- |
+| Up, Down (Shift: ten steps), mouse wheel | main tuning knob |
+| Left, Right; Home | VOL knob; press VOL |
+| Page Up, Page Down; End | MFK knob; press MFK |
+| G, A, K, M, D, L | GEN, APP, KEY, MSG, DFN, DFL |
+| 1 to 5 | F1 to F5 (the buttons under the screen; F1 is the page button) |
+| Z, P | LOCK, POWER |
+| T, comma, period | PTT, band down, band up |
+| Q, C, S, B, R, U, V, N, F | AM/FM, CW, SSB, A/B, PRE, ATU, V/M, AGC, FST |
+| H | this list, in the console |
 
-Holding a key is holding the button, so long presses work as on the radio
-(hold Alt+U for a second to tune, for example). Holding an arrow keeps
-turning its knob.
-
-Keys without Alt are a USB keyboard plugged into the radio, so the
-firmware's keyboard support works as it does with a real keyboard.
+Holding a key holds the button, so long presses work (KEY's long press is
+Speak status by default from the firmware after additions-60). Keys
+without Alt are a USB keyboard plugged into the radio, with the
+firmware's screen reader keys: hold Caps Lock or Insert with S (status),
+M (meters), K (keys) or F1 (help).
 
 ## Making a video
 
-Record the window and your PC's sound with OBS Studio (on Windows, run
-OBS on the Windows side and capture the simulator's window or the whole
-display), or on Linux with ffmpeg:
+Record the window and your PC's sound with OBS Studio (on Windows, run OBS
+on the Windows side and capture the simulator's window), or on Linux with
+ffmpeg:
 
 ```sh
 ffmpeg -f x11grab -framerate 30 -video_size 1600x960 -i :0.0+X,Y \
@@ -174,48 +157,53 @@ ffmpeg -f x11grab -framerate 30 -video_size 1600x960 -i :0.0+X,Y \
 
 ## Sandbox
 
-The launcher runs the GUI in a small sandbox (user and mount namespaces;
-no root needed), because the firmware does things on the radio that it
-shouldn't on a PC:
+The launcher runs everything in a small sandbox (user, mount and PID
+namespaces; no root needed), because the firmware does things on the
+radio that it shouldn't on a PC:
 
-- `/mnt`, the radio's SD card data partition (settings, logs, recordings,
-  QSO log), is a folder of your own: `~/.local/share/x6100-sim/sd`.
-- The system D-Bus is hidden, so the Wi-Fi and Bluetooth code can't reach
-  your PC's NetworkManager or BlueZ.
-- There is no network unless you pass `--network`. With it, the GUI
-  listens on UDP ports 50001 to 50003 for network CAT (wfview and the like
-  can connect to it) and sends FT8 decodes over UDP, as the radio does.
-- The simulator build never touches your sound card's mixer, serial ports
-  or other input devices, and powering off closes the simulator.
+- `/` is the image's own files (a copy of the unpacked image), never the
+  PC's. `/dev`, `/tmp` and `/run` are private and empty, as at the radio's
+  boot: no access to the PC's devices, its D-Bus (so the Wi-Fi and
+  Bluetooth code can't reach NetworkManager or BlueZ) or its sound mixer.
+- `/mnt` is the simulator's own folder, `~/.local/share/x6100-sim/sd`.
+- The GUI's sound goes to the simulator's private sound server; only its
+  speaker output reaches the PC's.
+- There is no network unless you pass `--network`.
+- Powering off closes the simulator.
 
-The simulator refuses to start outside the launcher. On Ubuntu 23.10 and
-later (but not WSL), AppArmor stops ordinary programs from making user
-namespaces; if the launcher says it couldn't make the sandbox, allow it
-for this session with
+On Ubuntu 23.10 and later (but not WSL), AppArmor stops ordinary programs
+from making user namespaces; if the launcher says it couldn't make the
+sandbox, allow it for this session with
 `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`.
 
-## How it fits into the firmware
+## How it works
 
-Everything is behind the `X6100_SIM` CMake option, off by default, so the
-radio build is unchanged. The simulator's own code is in `sim/`. In `src/`
-it changes only, under `#ifdef X6100_SIM`: where `main.c` gets its input
-devices, the keyboard device (`keyboard.c`), the sound devices and mixer
-(`audio.c`), the USB CAT port (`cat/cat.cpp`), the Bluetooth scripts
-(`bt_ctl.c`), and the speech transcript (`voice.cpp`). The display is the
-simulator's implementation of `lv_drivers/display/drm.h`, with the
-same two planes and rotation as the radio.
+`sim/x6100-sim` finds the image (downloading release assets from GitHub,
+checked against their SHA-256), reads its root partition with `debugfs`
+(no loop mount, no root), and puts in the simulator's two ARM libraries
+(`sim/arm/build-arm.sh`): `libaether_x6100_control.so.0` in place of the
+image's, and `libx6100sim.so`, preloaded into the GUI. Then, in the
+sandbox, it starts the private sound server, the viewer, and the image's
+`/usr/sbin/x6100_gui` under QEMU, as the radio's `x6100_daemon` would.
 
-The Windows package: `sim/install.sh` puts a build into `/opt/x6100-sim`,
-and `sim/wsl/make-rootfs.sh` makes a minimal Ubuntu 24.04 around it with
-mmdebstrap (the packages are worked out from what the build links
-against), as the tarball `wsl --import` takes.
-`.github/workflows/simulator-windows.yml` runs both and publishes the zip.
+`libx6100sim.so` provides, in place of the image's: the display functions
+of `lv_drivers/display/drm.h` (the same two planes, primary and overlay,
+and the same rotation as the radio), the ALSA mixer calls (the codec's
+controls, which a PC doesn't have), and `readdir()` for 32-bit programs:
+under QEMU, ext4 gives them 64-bit directory positions the old 32-bit
+`readdir()` can't return, and RHVoice (built without large file support)
+then finds no voices.
 
-Two small fixes in `src/` that x86 needs and that are harmless on the
-radio: `dialog_ft8.c` declared `audio_cb()` with `unsigned int` where it
-is defined with `size_t`, and `scheduler.cpp` didn't include `<cstdlib>`.
+The ARM libraries are built against the image's glibc (2.36) and nothing
+else from the image; `build-arm.sh` refuses a library that needs a newer
+glibc. The display shim uses the LVGL headers of this repository's
+`lvgl` submodule and `lv_conf.h`, which must match the firmware's. If a
+firmware release uses a newer control library than the simulator knows,
+the launcher says so: the simulator then needs that library's new
+functions.
 
-The radio's LVGL branch only builds its blending code with ARM NEON (its
-plain C fallback has a syntax error), so `sim/CMakeLists.txt` builds a
-copy of that one file with the fallback fixed; the `lvgl` submodule is
-untouched.
+The Windows package: `sim/install.sh` puts a build into `/opt/x6100-sim`
+with QEMU's static ARM translator, and `sim/wsl/make-rootfs.sh` makes a
+minimal Ubuntu 24.04 around it with mmdebstrap, as the tarball
+`wsl --import` takes. `.github/workflows/simulator-windows.yml` runs both
+and publishes the "simulator-latest" release.

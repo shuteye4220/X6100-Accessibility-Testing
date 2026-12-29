@@ -29,7 +29,8 @@ extern "C" {
  */
 typedef void (*x6100_sim_audio_cb_t)(const int16_t *rx, const int16_t *speaker, size_t n, void *user);
 
-/* Set once, before the radio thread starts (the GUI's radio_init()). */
+/* Set once, before the radio thread starts (base_audio.c, from
+ * x6100_control_init()). */
 void x6100_sim_audio_subscribe(x6100_sim_audio_cb_t cb, void *user);
 
 #ifdef __cplusplus

@@ -1,45 +1,31 @@
 #!/usr/bin/env bash
 #
-# X6100 desktop simulator: copies a build into an install folder, for
-# packaging (the Windows/WSL image) or to run it from outside the repo:
+# X6100 simulator: installs a build (sim/build.sh) into DEST:
 #
-#   DEST/bin/x6100-sim       the launcher
-#   DEST/bin/x6100_gui       the simulator build of the GUI
-#   DEST/share/              images, default settings, cty.dat
-#   DEST/deps/               RHVoice, ft8_lib (and liquid-dsp)
+#   DEST/bin/x6100-sim, DEST/bin/x6100-viewer
+#   DEST/lib/x6100-sim/arm/      the libraries that go into the image
+#   DEST/lib/x6100-sim/qemu-arm  QEMU's ARM translator (static), if given
 #
-# The deps folder must be where the build expects it: build with
-# X6100_SIM_DEPS=DEST/deps (RHVoice finds its voices by the path it was
-# built with, and the GUI finds the libraries by its RPATH).
-#
-# Usage: sim/install.sh BUILD_DIR DEST
+#   sim/install.sh DEST [BUILD] [QEMU_ARM_STATIC]
 
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
-BUILD="$(cd "${1:?usage: install.sh BUILD_DIR DEST}" && pwd)"
-DEST="${2:?usage: install.sh BUILD_DIR DEST}"
+DEST="${1:?usage: install.sh DEST [BUILD] [QEMU_ARM_STATIC]}"
+BUILD="${2:-$REPO/build-sim}"
+QEMU="${3:-}"
 
-rpath="$(readelf -d "$BUILD/src/x6100_gui" | sed -n 's/.*R\(UN\)\{0,1\}PATH.*\[\(.*\)\]/\2/p')"
-case ":$rpath:" in
-    *":$DEST/deps/lib:"*) ;;
-    *) false ;;
-esac || {
-    echo "install.sh: this build looks for its libraries in '$rpath'," >&2
-    echo "not $DEST/deps/lib; build it with X6100_SIM_DEPS=$DEST/deps" >&2
-    exit 1
-}
-
-mkdir -p "$DEST/bin" "$DEST/share"
-install -m 755 "$BUILD/src/x6100_gui" "$DEST/bin/x6100_gui"
+install -d -m 755 "$DEST/bin" "$DEST/lib/x6100-sim/arm"
 install -m 755 "$HERE/x6100-sim" "$DEST/bin/x6100-sim"
-rm -rf "$DEST/share/images"
-cp -R "$REPO/images" "$DEST/share/images"
-install -m 644 "$BUILD/params.db" "$DEST/share/params.db"
-install -m 644 "$REPO/third-party/cty/cty.dat" "$DEST/share/cty.dat"
-
-# Only what runs: not the sources and headers deps.sh built from.
-rm -rf "$DEST/deps/src" "$DEST/deps/include"
-
-echo "Installed in $DEST; run $DEST/bin/x6100-sim"
+install -m 755 "$BUILD/x6100-viewer" "$DEST/bin/x6100-viewer"
+install -m 755 "$BUILD/arm/libaether_x6100_control.so.0" "$BUILD/arm/libx6100sim.so" "$DEST/lib/x6100-sim/arm/"
+if [ -n "$QEMU" ]; then
+    # Static: it runs inside the image, without this system's libraries.
+    if file -L "$QEMU" 2>/dev/null | grep -q 'dynamically linked'; then
+        echo "install: $QEMU isn't static (qemu-user-static's qemu-arm-static is)" >&2
+        exit 1
+    fi
+    install -m 755 "$QEMU" "$DEST/lib/x6100-sim/qemu-arm"
+fi
+echo "Installed in $DEST"

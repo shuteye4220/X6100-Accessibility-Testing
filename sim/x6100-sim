@@ -1,163 +1,455 @@
 #!/usr/bin/env bash
 #
-# X6100 desktop simulator launcher.
+# X6100 simulator launcher.
 #
-# Runs the simulator build of the GUI in a small sandbox (user and mount
-# namespaces, no root needed) so that what it does to the radio is done
-# to the simulator's own files, not the PC:
+# Runs the radio's own firmware, straight from an SD card image the
+# firmware's build releases: its programs, ARM code, run by QEMU's
+# user-mode translator. Only the hardware is stood in for: the BASE board
+# (a simulated one, in place of the image's control library), the display
+# and the codec's mixer (a small preloaded library), the buttons and knobs
+# (input event FIFOs the viewer window writes), and the codec's sound
+# devices (a private sound server, which plays to this PC's speakers).
 #
+# All of it runs in a sandbox (user, mount and PID namespaces, no root):
+#
+#   /            the image's files, extracted once into
+#                ~/.local/share/x6100-sim/firmware/ (one folder per image)
 #   /mnt         the radio's SD card DATA partition: settings, logs,
 #                recordings, QSO log. Here a folder of your own,
 #                ~/.local/share/x6100-sim/sd (or $X6100_SIM_DATA).
-#   /dev/shm     private: the GUI's images are copied there, as on the radio.
-#   /run/dbus    hidden: the GUI's Wi-Fi and Bluetooth code would otherwise
-#                talk to this PC's NetworkManager and BlueZ.
-#   network      none by default (only the sandbox's own loopback).
+#   /dev, /tmp,  private and empty, as at the radio's boot: no access to
+#   /run         this PC's devices, D-Bus (Wi-Fi, Bluetooth) or sound mixer
+#   network      none by default (only the sandbox's own loopback)
+#
+# Firmware:
+#   --firmware latest   the newest additions-NN release on GitHub (default;
+#                       without a connection, the last one used)
+#   --firmware TAG      that release, e.g. additions-60 or espeak-59
+#   --firmware FILE     an image of your own: sdcard.img or sdcard.img.zip
+#   --offline           don't look on GitHub: the last firmware used
 #
 # Options:
 #   --scale N    window 1 to 4 times the radio's 800 x 480 (or X6100_SIM_SCALE)
 #   --network    share this PC's network: the GUI then listens on UDP ports
 #                50001-50003 for network CAT (wfview etc.) and sends FT8
 #                decodes over UDP, as the radio does on your LAN
-#   --reset      start again from the default settings
-#   --build DIR  the simulator build folder (default: build-sim)
+#   --reset      start again from the image's default settings
+#   --build DIR  the simulator build folder (default: build-sim; in the repo)
+#
+# For debugging: X6100_SIM_QEMU_ARGS is passed to QEMU (e.g. -strace).
 
 set -euo pipefail
+umask 077
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-REPO="$(cd "$HERE/.." && pwd)"
-BUILD="$REPO/build-sim"
-# Installed (sim/install.sh: bin/ and share/ side by side) or in the repo.
-INSTALLED=0
-[ -x "$HERE/x6100_gui" ] && INSTALLED=1
-DATA="${X6100_SIM_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/x6100-sim/sd}"
-RESET=0
+
+FIRMWARE_REPO="${X6100_SIM_FIRMWARE_REPO:-shuteye4220/X6100-Accessibility-Testing}"
+FIRMWARE_PREFIX="${X6100_SIM_FIRMWARE_PREFIX:-additions-}"
+FIRMWARE_ASSET="sdcard.img.zip"
+
+FIRMWARE="latest"
+OFFLINE=0
+SCALE="${X6100_SIM_SCALE:-1}"
 NET_NS="--net"
+RESET=0
+BUILD=""
+
+die() { echo "x6100-sim: $*" >&2; exit 1; }
+say() { echo "x6100-sim: $*"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --scale) export X6100_SIM_SCALE="${2:?--scale needs a number}"; shift 2 ;;
+        --firmware) FIRMWARE="${2:?--firmware needs latest, a release tag or a file}"; shift 2 ;;
+        --offline) OFFLINE=1; shift ;;
+        --scale) SCALE="${2:?--scale needs a number}"; shift 2 ;;
         --reset) RESET=1; shift ;;
         --network) NET_NS=""; shift ;;
         --build) BUILD="$(cd "${2:?--build needs a folder}" && pwd)"; shift 2 ;;
         -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
-        *) echo "x6100-sim: unknown option $1 (try --help)" >&2; exit 2 ;;
+        *) die "unknown option $1 (try --help)" ;;
     esac
 done
+case "$SCALE" in [1-4]) ;; *) SCALE=1 ;; esac
 
-if [ "$INSTALLED" = 1 ]; then
-    GUI="$HERE/x6100_gui"
-    SHARE="$REPO/share"
-    IMAGES="$SHARE/images"
-    PARAMS_DEFAULT="$SHARE/params.db"
-    CTY="$SHARE/cty.dat"
+# --- The simulator's own parts ----------------------------------------
+
+# Installed (sim/install.sh: bin/ and lib/x6100-sim/) or a build in the repo.
+if [ -z "$BUILD" ] && [ -d "$HERE/../lib/x6100-sim/arm" ]; then
+    LIBDIR="$(cd "$HERE/../lib/x6100-sim" && pwd)"
+    VIEWER="$HERE/x6100-viewer"
 else
-    GUI="$BUILD/src/x6100_gui"
-    IMAGES="$REPO/images"
-    PARAMS_DEFAULT="$BUILD/params.db"
-    CTY="$REPO/third-party/cty/cty.dat"
+    LIBDIR="${BUILD:-$(cd "$HERE/.." && pwd)/build-sim}"
+    VIEWER="$LIBDIR/x6100-viewer"
 fi
-if [ ! -x "$GUI" ]; then
-    echo "x6100-sim: $GUI isn't built yet; see SIMULATOR.md" >&2
-    exit 1
+ARM="$LIBDIR/arm"
+for f in "$ARM/libaether_x6100_control.so.0" "$ARM/libx6100sim.so" "$VIEWER"; do
+    [ -f "$f" ] || die "$f isn't built yet; see SIMULATOR.md (sim/build.sh)"
+done
+
+# QEMU's ARM translator, static: it runs inside the image, with none of
+# this PC's libraries.
+QEMU=""
+for q in "$LIBDIR/qemu-arm" "$(command -v qemu-arm-static || true)"; do
+    if [ -n "$q" ] && [ -x "$q" ]; then QEMU="$q"; break; fi
+done
+[ -n "$QEMU" ] || die "needs QEMU's ARM translator (qemu-arm-static: the qemu-user-static package)"
+
+for t in unshare debugfs od chroot mkfifo; do
+    command -v "$t" >/dev/null || die "needs $t (util-linux, e2fsprogs, coreutils)"
+done
+command -v pulseaudio >/dev/null || say "no pulseaudio here: the simulator will be silent"
+
+DATA_ROOT="${X6100_SIM_DATA_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/x6100-sim}"
+DATA="${X6100_SIM_DATA:-$DATA_ROOT/sd}"
+FWROOT="$DATA_ROOT/firmware"
+mkdir -p "$FWROOT/downloads"
+chmod 700 "$DATA_ROOT"
+
+# --- Firmware: the image to run ---------------------------------------
+
+sha256_of() { sha256sum "$1" | cut -c1-64; }
+
+# The newest release of the channel (or the tag given): "tag url sha256".
+release_lookup() {
+    local want="$1" api json
+    command -v curl >/dev/null || return 1
+    command -v jq >/dev/null || { say "needs jq to look up releases"; return 1; }
+    api="https://api.github.com/repos/$FIRMWARE_REPO/releases?per_page=50"
+    json="$(curl -fsSL --connect-timeout 5 --max-time 15 -H 'Accept: application/vnd.github+json' "$api")" || return 1
+    jq -r --arg want "$want" --arg prefix "$FIRMWARE_PREFIX" --arg asset "$FIRMWARE_ASSET" '
+        [ .[] | select(if $want == "latest" then (.tag_name | startswith($prefix)) else .tag_name == $want end)
+              | { tag: .tag_name, at: .published_at,
+                  a: ([ .assets[] | select(.name == $asset) ] | first) }
+              | select(.a != null) ]
+        | sort_by(.at) | last // empty
+        | "\(.tag) \(.a.browser_download_url) \((.a.digest // "") | sub("^sha256:"; ""))"
+    ' <<<"$json"
+}
+
+download_release() {
+    local tag="$1" url="$2" digest="$3" file part
+    case "$tag" in *[!A-Za-z0-9._-]*|'') die "odd release tag: $tag" ;; esac
+    case "$url" in "https://github.com/$FIRMWARE_REPO/releases/download/"*) ;; *) die "odd download address: $url" ;; esac
+    case "$digest" in *[!0-9a-f]*) die "odd checksum for $tag" ;; esac
+    file="$FWROOT/downloads/$tag.img.zip"
+    if [ -f "$file" ] && { [ -z "$digest" ] || [ "$(sha256_of "$file")" = "$digest" ]; }; then
+        echo "$file"
+        return
+    fi
+    part="$file.part"
+    say "downloading the $tag firmware image" >&2
+    curl -fsSL --retry 2 --max-time 900 -o "$part" "$url" >&2 || { rm -f "$part"; return 1; }
+    if [ -n "$digest" ] && [ "$(sha256_of "$part")" != "$digest" ]; then
+        rm -f "$part"
+        die "the $tag image didn't download correctly (checksum); try again"
+    fi
+    mv -f "$part" "$file"
+    # Only the newest few downloads are kept.
+    ls -1t "$FWROOT/downloads"/*.img.zip 2>/dev/null | tail -n +4 | while read -r old; do rm -f -- "$old"; done
+    echo "$file"
+}
+
+# The first Linux partition of an MBR disk image: its byte offset.
+root_offset() {
+    local img="$1" i base type start
+    [ "$(od -An -tx1 -j510 -N2 "$img" | tr -d ' \n')" = "55aa" ] || return 1
+    for i in 0 1 2 3; do
+        base=$((446 + 16 * i))
+        type="$(od -An -tu1 -j$((base + 4)) -N1 "$img" | tr -d ' ')"
+        start="$(od -An -tu4 -j$((base + 8)) -N4 "$img" | tr -d ' ')"
+        if [ "$type" = 131 ] && [ "$start" -gt 0 ]; then
+            echo $((start * 512))
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Only the newest three unpacked images are kept (each is about 400 MB),
+# and never the one about to run or the one used last.
+prune_images() {
+    local keep="$1" cur="" n=0 d k
+    cur="$(basename "$(readlink "$FWROOT/current" 2>/dev/null || true)")"
+    while read -r d; do
+        k="$(basename "$d")"
+        [[ "$k" =~ ^[0-9a-f]{16}$ ]] || continue
+        n=$((n + 1))
+        [ "$n" -le 3 ] || [ "$k" = "$keep" ] || [ "$k" = "$cur" ] && continue
+        rm -rf -- "${FWROOT:?}/$k"
+    done < <(ls -1t "$FWROOT" 2>/dev/null)
+}
+
+# Extracts an image (sdcard.img, or a zip holding one) into
+# $FWROOT/<key>/rootfs, once. Prints the folder.
+extract_image() {
+    local src="$1" key dir tmp img name off magic
+    key="$(sha256_of "$src" | cut -c1-16)"
+    dir="$FWROOT/$key"
+    if [ -f "$dir/.complete" ]; then
+        touch "$dir"
+        echo "$dir"
+        return
+    fi
+    say "unpacking $(basename "$src") (once per image)" >&2
+    tmp="$(mktemp -d "$FWROOT/.unpack.XXXXXX")"
+    img="$src"
+    case "$src" in
+        *.zip)
+            command -v unzip >/dev/null || die "needs unzip for $src"
+            name="$(unzip -Z1 "$src" | grep -m1 -E '^[A-Za-z0-9._/-]+\.img$' || true)"
+            [ -n "$name" ] || { rm -rf -- "$tmp"; die "$src has no .img inside"; }
+            img="$tmp/sdcard.img"
+            unzip -p "$src" "$name" >"$img"
+            ;;
+    esac
+    off="$(root_offset "$img")" || { rm -rf -- "$tmp"; die "$src isn't an SD card image (no Linux partition)"; }
+    mkdir "$tmp/rootfs"
+    if ! debugfs -R "rdump / $tmp/rootfs" "$img?offset=$off" >"$tmp/debugfs.log" 2>&1; then
+        rm -rf -- "$tmp"
+        die "couldn't read the image's root partition"
+    fi
+    [ "$img" = "$src" ] || rm -f "$img"
+    # An ARM program where the radio's GUI is.
+    magic="$(od -An -tx1 -N4 "$tmp/rootfs/usr/sbin/x6100_gui" 2>/dev/null | tr -d ' \n')"
+    if [ "$magic" != "7f454c46" ] || [ "$(od -An -tu2 -j18 -N2 "$tmp/rootfs/usr/sbin/x6100_gui" | tr -d ' ')" != 40 ]; then
+        rm -rf -- "$tmp"
+        die "$src doesn't hold an X6100 firmware (no ARM x6100_gui)"
+    fi
+    rm -rf -- "$dir"
+    mkdir -p "$dir"
+    mv "$tmp/rootfs" "$dir/rootfs"
+    rm -rf -- "$tmp"
+    echo "$(basename "$src")" >"$dir/source"
+    touch "$dir/.complete"
+    prune_images "$key"
+    echo "$dir"
+}
+
+CURRENT_LINK="$FWROOT/current"
+FWDIR=""
+if [ -f "$FIRMWARE" ]; then
+    FWDIR="$(extract_image "$(readlink -f "$FIRMWARE")")"
+elif [ "$OFFLINE" = 1 ]; then
+    :
+else
+    if found="$(release_lookup "$FIRMWARE")" && [ -n "$found" ]; then
+        read -r tag url digest <<<"$found"
+        if file="$(download_release "$tag" "$url" "$digest")"; then
+            FWDIR="$(extract_image "$file")"
+            echo "$tag" >"$FWDIR/source"
+        fi
+    elif [ "$FIRMWARE" != latest ]; then
+        say "couldn't find the release $FIRMWARE on GitHub"
+    fi
+fi
+if [ -z "$FWDIR" ]; then
+    [ -f "$CURRENT_LINK/.complete" ] || die "no firmware yet: connect to the internet once, or give --firmware sdcard.img.zip"
+    FWDIR="$(readlink -f "$CURRENT_LINK")"
+    say "using the firmware used last"
+fi
+ln -sfn "$(basename "$FWDIR")" "$CURRENT_LINK"
+R="$FWDIR/rootfs"
+say "firmware: $(cat "$FWDIR/source" 2>/dev/null || echo image)"
+
+# The simulator's parts into the image (again each time: a newer simulator
+# updates them). The image's own control library stays beside, unused.
+# Only into real folders of the image: the image (or the GUI, which can
+# write to it) could have put a link there to somewhere else on this PC.
+R="$(readlink -f "$R")"
+inside_image() {
+    local p
+    p="$(readlink -m "$1")"
+    case "$p" in "$R"/*) [ "$p" = "$1" ] ;; *) return 1 ;; esac
+}
+for d in "$R/usr" "$R/usr/lib" "$R/usr/lib/x6100-sim" "$R/.x6100-sim" "$R/dev" "$R/proc" "$R/tmp" "$R/run" "$R/mnt"; do
+    inside_image "$d" || die "the unpacked image has a link at ${d#"$R"}; start again with --firmware FILE or delete $FWDIR"
+done
+mkdir -p "$R/usr/lib/x6100-sim" "$R/.x6100-sim" "$R/dev" "$R/proc" "$R/tmp" "$R/run" "$R/mnt"
+# (rm first: the image's control library is a link, which install would
+# write through.)
+rm -f "$R/usr/lib/libaether_x6100_control.so.0" "$R/usr/lib/x6100-sim/libx6100sim.so"
+install -m 755 "$ARM/libaether_x6100_control.so.0" "$R/usr/lib/libaether_x6100_control.so.0"
+install -m 755 "$ARM/libx6100sim.so" "$R/usr/lib/x6100-sim/libx6100sim.so"
+if [ -L "$R/.x6100-sim/qemu-arm" ] || ! cmp -s "$QEMU" "$R/.x6100-sim/qemu-arm"; then
+    rm -f "$R/.x6100-sim/qemu-arm"
+    install -m 755 "$QEMU" "$R/.x6100-sim/qemu-arm"
 fi
 
-command -v unshare >/dev/null || { echo "x6100-sim: needs unshare (util-linux)" >&2; exit 1; }
-
-# --- The simulated SD card -------------------------------------------
+# --- The simulated SD card --------------------------------------------
 
 if [ "$RESET" = 1 ] && [ -f "$DATA/.x6100-sim" ]; then
-    echo "x6100-sim: resetting settings in $DATA"
+    say "resetting settings in $DATA"
     # The write-ahead log too: applied to a fresh database it would bring
     # the old settings back, or worse.
     rm -f "$DATA/params.db" "$DATA/params.db-wal" "$DATA/params.db-shm"
 fi
-
-mkdir -p "$DATA"
+mkdir -p "$DATA/app_logs"
 chmod 700 "$DATA"
 touch "$DATA/.x6100-sim"
-mkdir -p "$DATA/app_logs" "$DATA/rec" "$DATA/msg"
-
-if [ ! -f "$DATA/params.db" ]; then
-    cp "$PARAMS_DEFAULT" "$DATA/params.db"
+if [ ! -f "$DATA/params.db" ] && [ -f "$R/usr/share/x6100/params.default.db" ]; then
+    # As the radio's S95gui does at boot.
+    cp "$R/usr/share/x6100/params.default.db" "$DATA/params.db"
     # Speech on from the start (Settings > Voice: Always); the radio's
     # default only speaks with the screen off.
     if command -v sqlite3 >/dev/null; then
-        sqlite3 "$DATA/params.db" "INSERT INTO params(name, val) VALUES ('voice_mode', 2);"
+        sqlite3 "$DATA/params.db" "INSERT OR REPLACE INTO params(name, val) VALUES ('voice_mode', 2);" || true
     fi
 fi
-if [ ! -f "$DATA/cty.dat" ] && [ -f "$CTY" ]; then
-    cp "$CTY" "$DATA/cty.dat"
-fi
 
-# Under WSL2, WSLg's display and sound sockets live in /mnt/wslg; keep them
-# reachable at the same path inside the private /mnt.
-WSLG=""
-if [ -d /mnt/wslg ]; then
-    WSLG=/mnt/wslg
-    mkdir -p "$DATA/wslg"
-fi
+# --- Sound ------------------------------------------------------------
 
-# Private scratch space for the input devices; removed afterwards.
+# This PC's sound server, for the radio's speaker.
+HOST_PULSE=""
+case "${PULSE_SERVER:-}" in unix:/*) HOST_PULSE="${PULSE_SERVER#unix:}" ;; esac
+# A socket can outlive its server: ask it, when pactl is here to ask with.
+pulse_answers() {
+    [ -S "$1" ] || return 1
+    command -v pactl >/dev/null || return 0
+    timeout 5 pactl --server="unix:$1" info >/dev/null 2>&1
+}
+found=""
+for s in "$HOST_PULSE" /mnt/wslg/PulseServer "${XDG_RUNTIME_DIR:-/nonexistent}/pulse/native"; do
+    if [ -n "$s" ] && pulse_answers "$s"; then found="$s"; break; fi
+done
+HOST_PULSE="$found"
+[ -n "$HOST_PULSE" ] || say "no sound server found on this PC: no sound"
+
 RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/x6100-sim-run.XXXXXX")"
 trap 'rm -rf "$RUN_DIR"' EXIT
 
 LOG="$DATA/app_logs/x6100_sim_$(date +%Y-%m-%d_%H-%M-%S).txt"
-echo "x6100-sim: data in $DATA, log in $LOG"
+say "settings and logs in $DATA"
 
-export X6100_SIM_IMAGES="$IMAGES" X6100_SIM_DATA_DIR="$DATA" X6100_SIM_GUI="$GUI" \
-       X6100_SIM_WSLG="$WSLG" X6100_SIM_RUN="$RUN_DIR"
+export X6100_SIM_ROOT="$R" X6100_SIM_DATA_DIR="$DATA" X6100_SIM_RUN="$RUN_DIR" \
+       X6100_SIM_VIEWER="$VIEWER" X6100_SIM_SCALE="$SCALE" X6100_SIM_HOST_PULSE="$HOST_PULSE"
 
-# --- Into the sandbox ------------------------------------------------
+# --- Into the sandbox -------------------------------------------------
 
+# Its own session: Ctrl+C here reaches only this script, which then closes
+# the GUI properly (SIGTERM: it saves its settings). Signalling unshare
+# would end everything at once, before the GUI could save.
 set +e
-unshare --user --map-root-user --mount $NET_NS --pid --fork --kill-child -- bash -c '
+setsid unshare --user --map-root-user --mount $NET_NS --pid --fork --kill-child -- bash -c '
     set -e
+    R="$X6100_SIM_ROOT"
     mount --make-rprivate /
 
     # With its own network: bring its loopback up, if ip is there.
-    if command -v ip >/dev/null 2>&1; then
-        ip link set lo up 2>/dev/null || true
+    if command -v ip >/dev/null 2>&1; then ip link set lo up 2>/dev/null || true; fi
+
+    # The image: private /dev, /tmp and /run, as at the radio'"'"'s boot.
+    mount -t proc proc "$R/proc"
+    mount -t tmpfs -o mode=755,size=4m tmpfs "$R/dev"
+    for n in null zero full random urandom; do
+        touch "$R/dev/$n"
+        mount --bind "/dev/$n" "$R/dev/$n"
+    done
+    ln -s /proc/self/fd "$R/dev/fd"
+    mkdir -p "$R/dev/shm" "$R/dev/input/by-path" "$R/dev/pts"
+    mount -t tmpfs -o mode=1777,size=128m tmpfs "$R/dev/shm"
+    for n in event0 event1 event2 event3 event4 by-path/platform-x6100-sim-usb-kbd; do
+        mkfifo -m 600 "$R/dev/input/$n"
+    done
+    mount -t tmpfs -o mode=1777,size=256m tmpfs "$R/tmp"
+    mount -t tmpfs -o mode=755,size=16m tmpfs "$R/run"
+    mkdir -p "$R/run/lock" "$R/run/x6100-pulse" "$R/run/x6100-sim"
+    mount --rbind "$X6100_SIM_DATA_DIR" "$R/mnt"
+
+    # As the radio'"'"'s x6100_daemon does before starting the GUI.
+    mkdir -p "$R/mnt/app_logs"
+    cp -R "$R/usr/share/x6100/images" "$R/dev/shm/"
+
+    # The private sound server: the codec'"'"'s devices under their names on
+    # the radio. Capture: what the simulated BASE plays into x6100_rx.
+    PA="$X6100_SIM_RUN/sim.pa"
+    {
+        echo "load-module module-native-protocol-unix socket=$R/run/x6100-pulse/native auth-anonymous=1"
+        echo "load-module module-null-sink sink_name=x6100_rx rate=48000 channels=1 sink_properties=device.description=X6100_receiver"
+        echo "load-module module-remap-source source_name=alsa_input.platform-sound.stereo-fallback master=x6100_rx.monitor channels=1 channel_map=mono"
+        if [ -n "$X6100_SIM_HOST_PULSE" ]; then
+            echo "load-module module-tunnel-sink sink_name=alsa_output.platform-sound.stereo-fallback server=unix:$X6100_SIM_HOST_PULSE sink_properties=device.description=X6100_speaker"
+        else
+            echo "load-module module-null-sink sink_name=alsa_output.platform-sound.stereo-fallback"
+            echo "set-default-sink alsa_output.platform-sound.stereo-fallback"
+        fi
+        echo "set-default-source alsa_input.platform-sound.stereo-fallback"
+    } >"$PA"
+    printf "autospawn = no\nenable-shm = no\nenable-memfd = no\n" >"$R/run/x6100-sim/client.conf"
+
+    PULSE_PID=""
+    if command -v pulseaudio >/dev/null 2>&1; then
+        mkdir -p "$X6100_SIM_RUN/pulse-home"
+        HOME="$X6100_SIM_RUN/pulse-home" XDG_RUNTIME_DIR="$X6100_SIM_RUN/pulse-home" \
+        PULSE_RUNTIME_PATH="$X6100_SIM_RUN/pulse-home" PULSE_STATE_PATH="$X6100_SIM_RUN/pulse-home" \
+            pulseaudio -n -F "$PA" --daemonize=no --exit-idle-time=-1 --disable-shm=yes \
+                --use-pid-file=no --system=no --realtime=no --high-priority=no \
+                --log-level=error --log-target=stderr &
+        PULSE_PID=$!
+        for _ in $(seq 50); do [ -S "$R/run/x6100-pulse/native" ] && break; sleep 0.1; done
+        [ -S "$R/run/x6100-pulse/native" ] || echo "x6100-sim: the sound server did not start" >&2
+        # The speaker the default (the GUI speaks to the default sink), once
+        # its tunnel to this PC is up: it appears only after connecting.
+        # Never x6100_rx: anything played there reaches the decoders.
+        if [ -n "$X6100_SIM_HOST_PULSE" ] && command -v pactl >/dev/null 2>&1; then
+            for _ in $(seq 50); do
+                pactl --server="unix:$R/run/x6100-pulse/native" set-default-sink \
+                    alsa_output.platform-sound.stereo-fallback >/dev/null 2>&1 && break
+                sleep 0.1
+            done
+        fi
     fi
 
-    if [ -n "$X6100_SIM_WSLG" ]; then
-        mount --rbind "$X6100_SIM_WSLG" "$X6100_SIM_DATA_DIR/wslg"
+    "$X6100_SIM_VIEWER" --display "$R/dev/shm/x6100-sim-display" --input "$R/dev/input" \
+        --scale "$X6100_SIM_SCALE" &
+    VIEWER_PID=$!
+    for _ in $(seq 50); do [ -f "$R/dev/shm/x6100-sim-display" ] && break; sleep 0.1; done
+    if [ ! -f "$R/dev/shm/x6100-sim-display" ]; then
+        echo "x6100-sim: the window did not open" >&2
+        kill -TERM $VIEWER_PID $PULSE_PID 2>/dev/null || true
+        exit 1
     fi
-    mount --rbind "$X6100_SIM_DATA_DIR" /mnt
 
-    mount -t tmpfs -o mode=1777,size=64m tmpfs /dev/shm
-    cp -R "$X6100_SIM_IMAGES" /dev/shm/images
+    # The radio'"'"'s GUI, with an environment of its own only.
+    env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 TERM=dumb \
+        PULSE_SERVER=unix:/run/x6100-pulse/native PULSE_CLIENTCONFIG=/run/x6100-sim/client.conf \
+        X6100_SIM_DISPLAY=/dev/shm/x6100-sim-display \
+        chroot "$R" /.x6100-sim/qemu-arm -cpu cortex-a7 ${X6100_SIM_QEMU_ARGS:-} \
+            -E LD_PRELOAD=/usr/lib/x6100-sim/libx6100sim.so /usr/sbin/x6100_gui &
+    GUI_PID=$!
 
-    if [ -d /run/dbus ]; then
-        mount -t tmpfs -o size=1m tmpfs /run/dbus
-    fi
-    unset DBUS_SYSTEM_BUS_ADDRESS
+    stopping=0
+    stop_all() {
+        [ "$stopping" = 1 ] && return
+        stopping=1
+        # The GUI first: it saves its settings on SIGTERM.
+        if kill -0 $GUI_PID 2>/dev/null; then
+            kill -TERM $GUI_PID 2>/dev/null || true
+            for _ in $(seq 100); do kill -0 $GUI_PID 2>/dev/null || break; sleep 0.1; done
+            kill -KILL $GUI_PID 2>/dev/null || true
+        fi
+        kill -TERM $VIEWER_PID $PULSE_PID 2>/dev/null || true
+    }
+    trap stop_all TERM INT HUP
 
-    export X6100_SIM_SANDBOX=1 TMPDIR="$X6100_SIM_RUN"
-    exec "$X6100_SIM_GUI"
+    set +e
+    # Whichever ends first (the window closed, or the GUI powered off).
+    wait -n $GUI_PID $VIEWER_PID
+    stop_all
+    wait $GUI_PID
+    rc=$?
+    wait
+    exit $rc
 ' > >(tee "$LOG") 2>&1 &
 SANDBOX_PID=$!
 
-# Closing the launcher closes the GUI properly: SIGTERM to the GUI itself,
-# which then saves its settings and exits. (Signalling unshare instead
-# would end it at once, and --kill-child would then kill the GUI before
-# it could save.) The GUI is the sandbox's descendant running $GUI.
-is_descendant() {
-    local p="$1" ppid
-    while [ -n "$p" ] && [ "$p" -gt 1 ]; do
-        [ "$p" = "$SANDBOX_PID" ] && return 0
-        ppid="$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)" || return 1
-        p="$ppid"
-    done
-    return 1
-}
-stop_gui() {
+stop_sandbox() {
     local pid
-    for pid in $(pgrep -x -f "$GUI"); do
-        is_descendant "$pid" && kill -TERM "$pid" 2>/dev/null
+    # The sandbox's first process (its PID 1) closes everything in order.
+    for pid in $(pgrep -P "$SANDBOX_PID" 2>/dev/null); do
+        kill -TERM "$pid" 2>/dev/null
     done
 }
-trap stop_gui INT TERM HUP
+trap stop_sandbox INT TERM HUP
 
 wait "$SANDBOX_PID"
 rc=$?
@@ -169,7 +461,14 @@ done
 trap - INT TERM HUP
 set -e
 
-if [ "$rc" -ne 0 ] && grep -q "unshare: unshare failed\|Operation not permitted" "$LOG" 2>/dev/null; then
+if grep -q "symbol lookup error\|cannot open shared object file" "$LOG" 2>/dev/null; then
+    cat >&2 <<'EOF'
+
+x6100-sim: this firmware needs something the simulator doesn't have yet
+(probably a newer control library). Update the simulator (run the setup
+again), or use an older firmware with --firmware TAG.
+EOF
+elif [ "$rc" -ne 0 ] && grep -q "unshare: unshare failed\|unshare: write failed" "$LOG" 2>/dev/null; then
     cat >&2 <<'EOF'
 
 x6100-sim: couldn't make the sandbox. This system doesn't allow ordinary

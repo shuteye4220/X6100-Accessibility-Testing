@@ -1,6 +1,8 @@
-# Builds the desktop simulator (SIMULATOR.md) as a WSL2 distribution for
-# Windows, and publishes it as the "simulator-latest" pre-release:
-# X6100-Simulator-Windows.zip, with Install.cmd inside.
+# Builds the simulator (SIMULATOR.md) as a WSL2 distribution for Windows,
+# and publishes it as the "simulator-latest" pre-release:
+# X6100-Simulator-Windows.zip (Install.cmd inside) and Get-X6100-Simulator.cmd.
+# The simulator runs the firmware's own release images, which it downloads
+# itself: a new firmware release needs no new simulator.
 name: Simulator for Windows
 
 on:
@@ -9,13 +11,10 @@ on:
     branches: [desktop-simulator]
     paths:
       - 'sim/**'
-      - 'src/**'
-      - 'lv_drivers/**'
       - 'lvgl'
-      - 'sql/**'
-      - 'images/**'
-      - 'third-party/**'
-      - 'CMakeLists.txt'
+      - 'lv_conf.h'
+      - 'lv_drv_conf.h'
+      - 'lv_drivers/display/drm.h'
       - 'SIMULATOR.md'
       - '.github/workflows/simulator-windows.yml'
 
@@ -39,19 +38,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential git cmake scons autoconf pkg-config libsdl2-dev \
-            libnm-dev libdbus-glib-1-dev libsqlite3-dev sqlite3 libpng-dev libgps-dev \
-            libsndfile1-dev libudev-dev libpulse-dev libasound2-dev libbluetooth-dev \
-            libxkbcommon-dev libdrm-dev libliquid-dev mmdebstrap zip
+            build-essential git pkg-config libsdl2-dev gcc-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross qemu-user-static mmdebstrap zip
 
-      # Built where it will live in the distribution: RHVoice finds its
-      # voices, and the GUI its libraries, by these paths.
+      # The ARM libraries that go into the firmware image, the viewer, and
+      # QEMU's static ARM translator, where they live in the distribution.
       - name: Build the simulator
         run: |
+          ./sim/build.sh "$RUNNER_TEMP/build-sim"
           sudo mkdir -p /opt/x6100-sim
           sudo chown "$USER" /opt/x6100-sim
-          X6100_SIM_DEPS=/opt/x6100-sim/deps ./sim/build.sh "$RUNNER_TEMP/build-sim"
-          ./sim/install.sh "$RUNNER_TEMP/build-sim" /opt/x6100-sim
+          ./sim/install.sh /opt/x6100-sim "$RUNNER_TEMP/build-sim" "$(command -v qemu-arm-static)"
 
       - name: Make the WSL distribution
         run: |

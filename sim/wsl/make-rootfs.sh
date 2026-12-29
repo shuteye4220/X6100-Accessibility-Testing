@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# X6100 desktop simulator: makes the Windows (WSL2) distribution, a
-# minimal Ubuntu 24.04 with the simulator in /opt/x6100-sim, as a tarball
-# for "wsl --import". Run on Ubuntu 24.04 (the GitHub runner), after the
-# simulator was built with X6100_SIM_DEPS=/opt/x6100-sim/deps and installed
-# there with sim/install.sh: the runtime packages are worked out from what
-# that build links against.
+# X6100 simulator: makes the Windows (WSL2) distribution, a minimal Ubuntu
+# 24.04 with the simulator in /opt/x6100-sim, as a tarball for
+# "wsl --import". Run on Ubuntu 24.04 (the GitHub runner), after the
+# simulator was installed in /opt/x6100-sim with sim/install.sh (with QEMU's
+# static ARM translator). The firmware isn't in it: the launcher downloads
+# the newest release image the first time it starts.
 #
 # Needs root (or sudo) and mmdebstrap.
 #
@@ -20,27 +20,21 @@ SUITE=noble
 MIRROR=http://archive.ubuntu.com/ubuntu
 SECURITY=http://security.ubuntu.com/ubuntu
 
-[ -x "$OPT/bin/x6100_gui" ] || { echo "make-rootfs.sh: install the simulator in $OPT first" >&2; exit 1; }
+for f in bin/x6100-sim bin/x6100-viewer lib/x6100-sim/qemu-arm lib/x6100-sim/arm/libx6100sim.so; do
+    [ -e "$OPT/$f" ] || { echo "make-rootfs.sh: install the simulator in $OPT first ($f)" >&2; exit 1; }
+done
 command -v mmdebstrap >/dev/null || { echo "make-rootfs.sh: needs mmdebstrap" >&2; exit 1; }
 
-# The packages that provide the system libraries the simulator and its
-# deps load (those in $OPT/deps are carried along).
-pkgs="$(
-    { ldd "$OPT/bin/x6100_gui"; find "$OPT/deps/lib" -name '*.so*' -type f -exec ldd {} \; ; } 2>/dev/null \
-    | awk '/=> \// { print $3 }' | grep -v "^$OPT/" | sort -u \
-    | while read -r lib; do dpkg -S "$(readlink -f "$lib")" 2>/dev/null || dpkg -S "$lib" 2>/dev/null || true; done \
-    | cut -d: -f1 | sed 's/,.*//' | sort -u | tr '\n' ',' | sed 's/,$//'
-)"
-
-# Plus: the launcher (bash, unshare, mount, pgrep, ip, sqlite3), the
-# keyboard maps the GUI's USB keyboard support reads, time zones (WSL sets
-# the Windows one), and SDL's display back ends.
-extra="bash,util-linux,mount,procps,iproute2,sqlite3,xkb-data,tzdata,libsdl2-2.0-0,ca-certificates"
-
-echo "== runtime packages: $pkgs,$extra"
+# The launcher: bash, unshare/setsid (util-linux), mount, pgrep, ip,
+# sqlite3; GitHub downloads (curl, jq, certificates) and unpacking images
+# (unzip, debugfs); the private sound server (pulseaudio, pactl); the
+# viewer window (SDL2, with its display back ends); time zones (WSL sets
+# the Windows one).
+pkgs="bash,util-linux,mount,procps,iproute2,sqlite3,tzdata,ca-certificates,curl,jq,unzip,e2fsprogs"
+pkgs="$pkgs,pulseaudio,pulseaudio-utils,libsdl2-2.0-0"
 
 mmdebstrap --variant=minbase --components=main,universe \
-    --include="$pkgs,$extra" \
+    --include="$pkgs" \
     --customize-hook="mkdir -p \"\$1/opt\"" \
     --customize-hook="copy-in $OPT /opt" \
     --customize-hook="chown -R root:root \"\$1$OPT\" && chmod -R go-w \"\$1$OPT\"" \
