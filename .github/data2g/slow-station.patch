@@ -1,0 +1,91 @@
+diff --git a/native/app/options.cpp b/native/app/options.cpp
+index 140f81d2..da73a1ee 100644
+--- a/native/app/options.cpp
++++ b/native/app/options.cpp
+@@ -143,6 +143,7 @@ const char* HELP =
+     "                        radios such as the QDX or QMX in DIGI mode (still receives OFDM; negotiates\n"
+     "                        REQ_TX_CONST_ENV in CONNECT). HF only. Takes effect at the next session.\n"
+     "                        (default: off)\n"
++    "  --t-turn S            seconds this station may take to reply, told to the other (default 1; X6100 build)\n"
+     "  --dd-budget S         seconds a burst's decode may spend re-estimating the channel from its own\n"
+     "                        decoded codewords (DD), counted from its soft bits; the pass in progress is\n"
+     "                        abandoned when it runs out. In a session DD also stops when the reply is\n"
+@@ -287,6 +288,7 @@ Args parse(int argc, char** argv, Args a, const char* prog, const char* extra_he
+         {"--tci-host", [&](auto&, auto& v) { a.tci_host = v; }},
+         {"--threads", [&](auto& o, auto& v) { pool::set_threads(i_(o, v)); }},
+         {"--dd-budget", [&](auto& o, auto& v) { a.dd_budget = d_(o, v); }},
++        {"--t-turn", [&](auto& o, auto& v) { a.t_turn = d_(o, v); }},
+         {"--decoder-effort", [&](auto& o, auto& v) { a.decoder_effort = i_(o, v); }},
+         {"--cw-id", [&](auto&, auto& v) { a.cw_id = v; }},
+         {"--tx-path", [&](auto&, auto& v) { a.tx_path = v; }},
+@@ -484,6 +486,7 @@ std::optional<std::string> check(const Args& a) {
+     if (a.rig_retries < 0) return "--rig-retries: must be 0 or more";
+     if (a.rig_poll_interval < 0) return "--rig-poll-interval: must be 0 (key only) or more";
+     if (!(a.noise_rule >= 0)) return "--noise-rule: must be 0 (off) or more";
++    if (!(a.t_turn >= 1.0 && a.t_turn <= 6.0)) return "--t-turn: 1 to 6 seconds";
+     if (!(a.dd_budget >= 0)) return "--dd-budget: must be 0 (no DD) or more";
+     if (a.decoder_effort < 1) return "--decoder-effort: must be 1 or more";
+     if (!tci_address(a.tci_host)) return "--tci-host " + a.tci_host + ": want HOST or HOST:PORT";
+diff --git a/native/app/options.hpp b/native/app/options.hpp
+index 51e2878c..abd4e870 100644
+--- a/native/app/options.hpp
++++ b/native/app/options.hpp
+@@ -51,6 +51,7 @@ struct Args {
+     std::string log_level = "INFO";
+     double stats_interval = 60.0;
+     double noise_rule = 1.0;  // the gear shifter's noise rule, its tail weight; 0: off
++    double t_turn = 1.0;      // seconds from a burst's end to this station's reply, advertised (X6100 build)
+     double dd_budget = 1.0;   // seconds of decision-directed decoding per burst (arq::DD_BUDGET_S); 0: none
+     int decoder_effort = 25;  // the LDPC decoder's iteration cap (codes::set_ldpc_iters), >= 1
+     std::string cw_id = "off";  // arq::Engine::cw_id: off, add, only
+diff --git a/native/app/station.cpp b/native/app/station.cpp
+index 915961f9..0808e4af 100644
+--- a/native/app/station.cpp
++++ b/native/app/station.cpp
+@@ -613,6 +613,7 @@ void Station::start() {
+         cfg.stats_interval_s = a_.stats_interval;
+         cfg.noise_rule = a_.noise_rule;
+         cfg.dd_budget_s = a_.dd_budget;
++        cfg.t_turn_s = a_.t_turn;
+         cfg.worker = a_.decode_worker;
+         codes::set_ldpc_iters(a_.decoder_effort);  // process-wide: every decoder this station runs
+         engine_ = std::make_unique<arq::Engine>(a_.mycall.value_or("NOCALL"), cfg);
+diff --git a/native/core/arq/engine.cpp b/native/core/arq/engine.cpp
+index 531019c8..6a1be933 100644
+--- a/native/core/arq/engine.cpp
++++ b/native/core/arq/engine.cpp
+@@ -401,7 +401,7 @@ void Engine::new_session() {
+         rng = std::make_shared<DefaultRng>(bits);
+     }
+     session_ = hooks_.session ? hooks_.session(call_, std::move(policy), std::move(rng), aliases_, cfg_.stats_interval_s)
+-                              : std::make_shared<Session>(call_, std::move(policy), 1.0, std::move(rng), aliases_,
++                              : std::make_shared<Session>(call_, std::move(policy), cfg_.t_turn_s, std::move(rng), aliases_,
+                                                           cfg_.stats_interval_s);
+     session_->set_chat(chat_);
+     session_->nods = nods_;
+diff --git a/native/core/arq/engine.hpp b/native/core/arq/engine.hpp
+index 546b3650..1b1b9ecd 100644
+--- a/native/core/arq/engine.hpp
++++ b/native/core/arq/engine.hpp
+@@ -171,6 +171,7 @@ struct EngineConfig {
+     kisslink::KissLink* kiss = nullptr;  // served too (broadcast over KISS); not owned
+     double stats_interval_s = 60.0;
+     bool dd = dd_default();
++    double t_turn_s = 1.0;  // this station's turnaround, advertised to the peer (X6100 build)
+     std::optional<double> dd_budget_s = DD_BUDGET_S;  // nullopt: no limit
+     bool worker = false;  // the session stage on a worker thread (see the top)
+     // Worker: audio queued for the session stage, at most. Past it blocks
+diff --git a/native/core/arq/session.cpp b/native/core/arq/session.cpp
+index 2d7dd8e0..fd275453 100644
+--- a/native/core/arq/session.cpp
++++ b/native/core/arq/session.cpp
+@@ -522,7 +522,8 @@ void Session::close(const std::string& why, TxBurstPtr final_burst, double now)
+ 
+ // The peer's turnaround my reply timers allow: its advertised t_turn in a session, else mine (session.py).
+ double Session::peer_turn() const {
+-    if ((state == SessionState::CONNECTED || state == SessionState::DISCONNECTING) && peer_t_turn) return *peer_t_turn;
++    if ((state == SessionState::CONNECTED || state == SessionState::DISCONNECTING) && peer_t_turn)
++        return *peer_t_turn + (t_turn - 1.0);  // X6100 build: a slow station hears a reply late, too
+     return t_turn;
+ }
+ 

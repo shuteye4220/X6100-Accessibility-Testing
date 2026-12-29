@@ -6,11 +6,11 @@
  *  Winlink window. See dialog_winlink.h.
  *
  *  Start runs two programs, stopped again by Stop or closing the window:
- *  - The modem, one of three (the Modem key): xara (VARA HF), Mercury or
- *    ardopcf (ARDOP). It hears the receiver on the capture device the DSP
+ *  - The modem, one of four (the Modem key): xara (VARA HF), Mercury,
+ *    ardopcf (ARDOP) or Data2G. It hears the receiver on the capture device the DSP
  *    reads and transmits into the codec output. xara keys the radio
  *    itself through winlink_rig.c (rigctld on 127.0.0.1:4532); for the
- *    other two Pat does, through the same, when the modem asks.
+ *    others Pat does, through the same, when the modem asks.
  *    The modem listens on the radio only, on its usual ports plus 10;
  *    its usual ports are winlink_tap.c's, which passes everything on and
  *    copies the command lines here: connections, speed and busy are
@@ -59,6 +59,7 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -94,6 +95,7 @@ typedef enum {
     MODEM_VARA,    /* xara */
     MODEM_MERCURY,
     MODEM_ARDOP,   /* ardopcf */
+    MODEM_DATA2G,
     MODEM_COUNT,
 } modem_id_t;
 
@@ -110,6 +112,8 @@ static const modem_t modems[MODEM_COUNT] = {
     [MODEM_VARA]    = {"VARA", "/usr/bin/xara", false, 8300, {500, 2300, 2750}, {1000, 200, 50}, {2000, 2800, 2950}},
     [MODEM_MERCURY] = {"Mercury", "/usr/bin/mercury", false, 8300, {500, 2300, 2750}, {1000, 200, 50}, {2000, 2800, 2950}},
     [MODEM_ARDOP]   = {"ARDOP", "/usr/bin/ardopcf", true, 8515, {500, 1000, 2000}, {1000, 900, 400}, {2000, 2100, 2600}},
+    /* 500 or 2300 Hz: it takes VARA's 2750 as 2300 */
+    [MODEM_DATA2G]  = {"Data2G", "/usr/bin/data2g-host", false, 8300, {500, 2300, 2300}, {1000, 200, 200}, {2000, 2800, 2800}},
 };
 
 static const modem_t *cur_modem(void) {
@@ -442,10 +446,11 @@ static void xara_line(char *line) {
     }
 }
 
-/* Mercury and ardopcf log a great deal; for a stop, the last line that
+/* The others log a great deal; for a stop, the last line that
  * reads like an error ("[ERR]", "error", "failed"...), or else the last
  * line. Without colour codes, and without the time and the tags in
- * front: Mercury's "2026-12-19 10:49:21.795 [+0.006s] [ERR] [audio] ". */
+ * front: Mercury's "2026-12-19 10:49:21.795 [+0.006s] [ERR] [audio] ",
+ * Data2G's "2026-12-29 02:46:08,092 ERROR ". */
 static void log_line_of(char *line) {
     char *p = line, *o = line;
 
@@ -469,13 +474,25 @@ static void log_line_of(char *line) {
     *o = '\0';
 
     p = line;
-    while (*p && (isdigit((unsigned char)*p) || *p == ':' || *p == '.' || *p == '-' || *p == ' ')) {
+    while (*p && (isdigit((unsigned char)*p) || strchr(":.,- ", *p))) {
         p++;
     }
 
     bool  bad = false;
     char *close;
 
+    static const struct {
+        const char *word;
+        bool        bad;
+    } levels[] = {{"INFO ", false}, {"WARNING ", false}, {"ERROR ", true}, {"CRITICAL ", true}};
+    for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); i++) {
+        size_t len = strlen(levels[i].word);
+        if (!strncmp(p, levels[i].word, len)) {
+            p += len;
+            bad = levels[i].bad;
+            break;
+        }
+    }
     while (*p == '[' && (close = strchr(p, ']'))) {
         if (!strncasecmp(p, "[ERR", 4) || !strncasecmp(p, "[FATAL", 6) || !strncasecmp(p, "[CRIT", 5)) {
             bad = true;
@@ -583,7 +600,7 @@ static void disconnected(const char *shown) {
     event(shown, was ? "Disconnected" : "No connection");
 }
 
-/* VARA (xara, Mercury). To the modem "CONNECT MYCALL TARGET"; from it
+/* VARA (xara, Mercury, Data2G). To the modem "CONNECT MYCALL TARGET"; from it
  * "CONNECTED A B 2300" (A called B), "DISCONNECTED", "BUSY ON|OFF",
  * "BITRATE (4) 175 bps". */
 static void vara_line(const char *p, bool from_modem) {
@@ -950,8 +967,8 @@ static pid_t spawn_modem(const modem_t *m, int drive_db, const char *mport, int 
         return spawn(m->bin, argv, environ, out_fd);
     }
 
-    /* ardopcf: ALSA's PulseAudio device, pointed at the radio's. Pat sets
-     * its callsign and bandwidth. */
+    /* The other two use PulseAudio's default devices: pointed at the
+     * radio's. */
     char  src[96], sink[96];
     char *extra[] = {src, sink};
 
@@ -961,11 +978,33 @@ static pid_t spawn_modem(const modem_t *m, int drive_db, const char *mport, int 
 
     static const char *const drop[] = {"PULSE_SOURCE=", "PULSE_SINK=", NULL};
     char                   **envp   = env_with(drop, extra, 2);
-    char  *argv[] = {"ardopcf", "--nologfile", "--hostcommands", hostcmds, (char *)mport, "pulse", "pulse", NULL};
-
     if (!envp) {
         return -1;
     }
+    if (m == &modems[MODEM_DATA2G]) {
+        /* Its own advice for slow computers: a cheaper decode, one core
+         * left for the radio, and the other station told that a reply
+         * here takes up to 3 s, not 1 (--t-turn: our patch). Pat keys the
+         * radio: 200 ms for that before the audio. It's on the radio only;
+         * its bandwidth is Pat's to set. */
+        char *argv[] = {
+            "data2g-host", "--config",         DATA_DIR "/data2g.conf", "--mycall",          S.mycall,
+            "--listen",    "127.0.0.1",        "--command-port",        (char *)mport,       "--kiss-port",
+            "8110",        "--no-rig",         "--output-volume",       drive,               "--ptt-on-delay-ms",
+            "200",         "--no-drop-fronts", "--decoder-effort",      "20",                "--dd-budget",
+            "0.5",         "--threads",        "3",                     "--t-turn",          "3",
+            NULL,
+        };
+        pid = spawn(m->bin, argv, envp, out_fd);
+        free(envp);
+        if (pid > 0) {
+            setpriority(PRIO_PROCESS, (id_t)pid, 5); /* the radio's own work first */
+        }
+        return pid;
+    }
+    /* ardopcf. Pat sets its callsign and bandwidth. */
+    char  *argv[] = {"ardopcf", "--nologfile", "--hostcommands", hostcmds, (char *)mport, "pulse", "pulse", NULL};
+
     pid = spawn(m->bin, argv, envp, out_fd);
     free(envp);
     return pid;
@@ -1046,7 +1085,7 @@ static bool start_modem(void) {
 
     /* Pat: settings for this run in its environment. It reaches the
      * modem through the tap, on the radio. xara keys the radio itself;
-     * for Mercury and ARDOP Pat does, when the modem asks. */
+     * for the others Pat does, when the modem asks. */
     char env_call[48], env_grid[48], env_http[64], env_addr[64], env_bw[48], env_bwf[48], http_addr[32];
     bool vara = !m->ardop;
     bool pat_keys = m != &modems[MODEM_VARA];
@@ -1180,8 +1219,11 @@ static void bw_cb(button_data_t *btn) {
     if (!can_change()) {
         return;
     }
-    int b = (param_i_get(cfg.winlink.bw()) + 1) % 3;
-
+    int b   = (param_i_get(cfg.winlink.bw()) + 1) % 3;
+    int was = bw_now();
+    if (cur_modem()->bw_hz[b] == was) {
+        b = (b + 1) % 3; /* the same again (Data2G has two) */
+    }
     param_i_set(cfg.winlink.bw(), b);
     buttons_refresh(&btn_bw);
     restart_if_running();
@@ -1259,6 +1301,7 @@ static void modem_cb(button_data_t *btn) {
         [MODEM_VARA]    = "VARA HF, through the xara modem. Reaches VARA gateways.",
         [MODEM_MERCURY] = "Mercury, the open source modem. Only gateways that run Mercury.",
         [MODEM_ARDOP]   = "ARDOP. Reaches ARDOP gateways.",
+        [MODEM_DATA2G]  = "Data 2 G, experimental. Only stations that run Data 2 G, version 1.",
     };
 
     voice_say_text_fmt("Modem %s Bandwidth %d hertz.", what[m], bw_now());

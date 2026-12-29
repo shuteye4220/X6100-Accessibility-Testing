@@ -124,6 +124,10 @@ Spoken as they happen: "Calling VE3XYZ", "Connected to VE3XYZ" (or "VE3XYZ conne
 
 Pat listens for calls too: peer-to-peer messages from other stations arrive while the window runs. Its files - settings, mailbox, log - are in `/mnt/winlink` on the card. Set your Winlink password on Pat's web page before connecting to a gateway, or Pat offers an over-the-air account activation.
 
+### Data2G
+
+The `data2g-build` and `data2g-espeak-build` branches make images with a fourth modem, [Data2G](https://github.com/arodland/Data2G) 1.0.0 (Artistic License 2.0), as `/usr/bin/data2g-host`, without its rig control. It is a modified version: `.github/data2g/slow-station.patch` adds `--t-turn`, the time this station may take to reply, which Data2G already tells the other station but fixes at 1 second. The window starts it with 3 seconds and its author's settings for slow computers.
+
 ## Making a new app speak
 
 Mainline keeps adding apps. Pieces that cover them with little or no code:

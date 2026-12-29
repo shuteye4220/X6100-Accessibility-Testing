@@ -458,8 +458,8 @@ class SettingsManager {
     // licence holders, whose builds these are
     Parameter<int32_t> p_winlink_registered{"winlink_registered", 1, 0, 1,
         StorageType::GLOBAL, pending_writes_, &global_params_};
-    // Which modem: 0 VARA HF (xara), 1 Mercury, 2 ARDOP (ardopcf)
-    Parameter<int32_t> p_winlink_modem{"winlink_modem", 0, 0, 2,
+    // Which modem: 0 VARA HF (xara), 1 Mercury, 2 ARDOP (ardopcf), 3 Data2G
+    Parameter<int32_t> p_winlink_modem{"winlink_modem", 0, 0, 3,
         StorageType::GLOBAL, pending_writes_, &global_params_};
 
     // JTTY
