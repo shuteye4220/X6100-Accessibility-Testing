@@ -67,17 +67,37 @@ if (-not (Test-Path $Image)) {
 }
 
 # Updating: keep the simulated SD card (settings, logs, recordings, QSO log).
-$backup = $null
+# Saved next to the distribution, not in TEMP, and only deleted once it's
+# back in: if an update fails halfway, the next run puts it back.
+$backup = Join-Path $env:LOCALAPPDATA "X6100Sim-settings.tgz"
+
+# The distribution's path for a Windows file: C:\Users\... -> /mnt/c/Users/...
+# (WSL's default drive mounts). Worked out here rather than by asking
+# wslpath, because a command line through wsl.exe goes through a Linux
+# shell, which eats backslashes.
+function ConvertTo-WslPath([string]$path) {
+    $full = [IO.Path]::GetFullPath($path)
+    if ($full -notmatch '^([A-Za-z]):\\(.*)$') {
+        throw "can't make a WSL path of $full (it must be on a drive letter)"
+    }
+    return "/mnt/" + $Matches[1].ToLowerInvariant() + "/" + ($Matches[2] -replace '\\', '/')
+}
+
 if ((Get-Distros) -contains $Name) {
     Say "Updating the existing $Name. Saving your simulator settings first."
-    $backup = Join-Path $env:TEMP "x6100-sim-settings.tgz"
-    Remove-Item -Force -ErrorAction SilentlyContinue $backup
-    $wslBackup = (& $wsl -d $Name -- wslpath -a "$backup").Trim()
-    & $wsl -d $Name -- pkill -TERM -x x6100_gui
+    $wslBackup = ConvertTo-WslPath $backup
+    # --exec: run these directly, with no Linux shell in between.
+    & $wsl -d $Name --exec pkill -TERM -x x6100_gui
     Start-Sleep -Seconds 1
-    & $wsl -d $Name -- test -d /root/.local/share/x6100-sim
+    & $wsl -d $Name --exec test -d /root/.local/share/x6100-sim
     if ($LASTEXITCODE -eq 0) {
-        & $wsl -d $Name -- tar -C /root/.local/share --exclude=x6100-sim/sd/wslg -czf $wslBackup x6100-sim
+        Remove-Item -Force -ErrorAction SilentlyContinue $backup
+        & $wsl -d $Name --exec tar -C /root/.local/share --exclude=x6100-sim/sd/wslg -czf $wslBackup x6100-sim
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $backup)) {
+            Say "Couldn't save your simulator settings (tar code $LASTEXITCODE), so the installed"
+            Say "simulator was left as it is. Nothing was changed."
+            exit 1
+        }
     }
     & $wsl --terminate $Name | Out-Null
     & $wsl --unregister $Name | Out-Null
@@ -88,15 +108,22 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 & $wsl --import $Name $InstallDir $Image --version 2
 if ($LASTEXITCODE -ne 0) {
     Say "wsl --import failed (code $LASTEXITCODE)."
+    if (Test-Path $backup) {
+        Say "Your simulator settings are kept in $backup; running this again puts them back."
+    }
     exit 1
 }
 
-if ($backup -and (Test-Path $backup)) {
-    $wslBackup = (& $wsl -d $Name -- wslpath -a "$backup").Trim()
-    & $wsl -d $Name -- mkdir -p /root/.local/share
-    & $wsl -d $Name -- tar -C /root/.local/share -xzf $wslBackup
-    Remove-Item -Force $backup
-    Say "Your simulator settings are back."
+if (Test-Path $backup) {
+    $wslBackup = ConvertTo-WslPath $backup
+    & $wsl -d $Name --exec mkdir -p /root/.local/share
+    & $wsl -d $Name --exec tar -C /root/.local/share -xzf $wslBackup
+    if ($LASTEXITCODE -eq 0) {
+        Remove-Item -Force $backup
+        Say "Your simulator settings are back."
+    } else {
+        Say "Couldn't put your simulator settings back (tar code $LASTEXITCODE); they're kept in $backup."
+    }
 }
 
 # Shortcuts: wsl.exe runs the launcher; its console window shows what the

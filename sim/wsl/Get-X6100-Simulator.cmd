@@ -243,7 +243,7 @@ function Update-Simulator {
     # (To the console, not into this function's result.)
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Name $Distro -InstallDir $DistroDir | Out-Host
     if ($LASTEXITCODE -ne 0) {
-        Fail "installing it didn't work (see above). If it mentions virtualization, turn on virtualization (SVM or VT-x) in your PC's firmware settings, then run this again."
+        Fail "installing it didn't work; the reason is just above. (Only if WSL's message there says virtualization isn't enabled: turn on SVM or VT-x in your PC's firmware settings.)"
     }
 
     Set-Content -LiteralPath $Installed -Value $stamp
