@@ -68,17 +68,31 @@ The easy way: a ready-made build. GitHub builds the simulator as a WSL2
 distribution of its own each time this branch changes (the "Simulator for
 Windows" workflow) and publishes it as the `simulator-latest` pre-release.
 
+Easiest: download `Get X6100 Simulator.cmd` from that release and run it.
+It does everything: installs WSL2 if you don't have it (Windows asks for
+administrator permission, and the first time it may need a restart, after
+which it carries on by itself when you sign in), downloads the simulator
+and checks it against GitHub's SHA-256, installs it as the WSL
+distribution `X6100Sim` with "X6100 Simulator" in the Start menu and on
+the desktop, and starts it. Run it again whenever you like: it updates
+when there's a newer build, keeping your settings, and otherwise just
+starts the simulator. Options: `-Force` (reinstall), `-NoLaunch`.
+
+By hand instead:
+
 1. If you don't have WSL2: in PowerShell as administrator run
    `wsl --install`, and restart when it asks. You don't need to set up a
    Linux distribution.
-2. Download `X6100-Simulator-Windows.zip` from the repository's
-   `simulator-latest` release, unzip it to a folder of its own, and run
-   `Install.cmd` there. It imports the distribution as `X6100Sim` and adds
-   "X6100 Simulator" to the Start menu and the desktop.
+2. Download `X6100-Simulator-Windows.zip` from the same release, unzip it
+   to a folder of its own, and run `Install.cmd` there.
 
 To update, do the same with a newer download; your settings and logs are
 kept. `Install.cmd -Uninstall` removes it. `README-Windows.txt` in the zip
 has the keys.
+
+(`Get X6100 Simulator.cmd` is `sim/wsl/Get-X6100Sim.ps1` carried inside a
+batch file, made by `sim/wsl/make-setup-cmd.sh`, so it's one file to
+download that runs without changing PowerShell's script policy.)
 
 To build it yourself instead: in PowerShell as administrator run
 `wsl --install -d Ubuntu-24.04`, then in Ubuntu follow the Ubuntu steps

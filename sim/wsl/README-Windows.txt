@@ -9,6 +9,9 @@ to Windows by themselves.
 
 Installing
 ----------
+Easiest: run "Get X6100 Simulator.cmd" from the same release page instead.
+It does all of this, WSL2 included, and starts the simulator.
+
 1. You need WSL2 (Windows 11, or Windows 10 with the current WSL). If you
    don't have it: open PowerShell as administrator, run   wsl --install
    and restart when it asks. You don't need to set up a Linux distribution.
