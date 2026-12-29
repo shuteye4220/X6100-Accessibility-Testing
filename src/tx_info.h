@@ -23,3 +23,5 @@ void tx_info_update(float pwr, float vswr, float alc);
 bool tx_info_get_summary(float *pwr_p, float *vswr_p, float *alc_p);
 
 bool tx_info_refresh(uint8_t * prev_msg_id, float * alc_p, float * pwr_p, float * vswr_p);
+/* Last TX values from the BASE, unfiltered (W, SWR, ALC as shown); any thread */
+void tx_info_raw(float *pwr_p, float *swr_p, float *alc_p);

@@ -49,6 +49,7 @@ static ParamInt *cfg_moni(void) { return param_ref<ParamInt>(cfg_instance().p_mo
 static ParamInt *cfg_ant_id(void) { return param_ref<ParamInt>(cfg_instance().p_ant_id); }
 static ParamInt *cfg_atu_enabled(void) { return param_ref<ParamInt>(cfg_instance().p_atu_enabled); }
 static ParamInt *cfg_cat_baud(void) { return param_ref<ParamInt>(cfg_instance().p_cat_baud); }
+static ParamInt *cfg_lan_tx_audio(void) { return param_ref<ParamInt>(cfg_instance().p_lan_tx_audio); }
 static ParamInt *cfg_show_meter_values(void) { return param_ref<ParamInt>(cfg_instance().p_show_meter_values); }
 static ParamInt *cfg_s_meter_offset(void) { return param_ref<ParamInt>(cfg_instance().p_s_meter_offset); }
 static ParamInt *cfg_display_invert(void) { return param_ref<ParamInt>(cfg_instance().p_display_invert); }
@@ -65,6 +66,8 @@ static ParamInt *cfg_vox_delay(void) { return param_ref<ParamInt>(cfg_instance()
 static ParamInt *cfg_ft8_show_all(void) { return param_ref<ParamInt>(cfg_instance().p_ft8_show_all); }
 static ParamInt *cfg_ft8_protocol(void) { return param_ref<ParamInt>(cfg_instance().p_ft8_protocol); }
 static ParamInt *cfg_ft8_auto(void) { return param_ref<ParamInt>(cfg_instance().p_ft8_auto); }
+static ParamInt *cfg_ft8_psk(void) { return param_ref<ParamInt>(cfg_instance().p_ft8_psk); }
+static ParamInt *cfg_ft8_psk_min(void) { return param_ref<ParamInt>(cfg_instance().p_ft8_psk_min); }
 static ParamInt *cfg_ft8_hold_freq(void) { return param_ref<ParamInt>(cfg_instance().p_ft8_hold_freq); }
 static ParamInt *cfg_ft8_max_repeats(void) { return param_ref<ParamInt>(cfg_instance().p_ft8_max_repeats); }
 static ParamInt *cfg_swrscan_linear(void) { return param_ref<ParamInt>(cfg_instance().p_swrscan_linear); }
@@ -152,6 +155,9 @@ static ParamInt *cfg_spectrum_peak_hold(void) { return param_ref<ParamInt>(cfg_i
 static ParamInt *cfg_spectrum_peak_speed(void) { return param_ref<ParamInt>(cfg_instance().p_spectrum_peak_speed); }
 static ParamInt *cfg_spectrum_filled(void) { return param_ref<ParamInt>(cfg_instance().p_spectrum_filled); }
 static ParamInt *cfg_spectrum_height(void) { return param_ref<ParamInt>(cfg_instance().p_spectrum_height); }
+static ParamInt *cfg_spectrum_3d(void) { return param_ref<ParamInt>(cfg_instance().p_spectrum_3d); }
+static ParamInt *cfg_spectrum_3d_size(void) { return param_ref<ParamInt>(cfg_instance().p_spectrum_3d_size); }
+static ParamInt *cfg_band_plan_region(void) { return param_ref<ParamInt>(cfg_instance().p_band_plan_region); }
 static ParamInt *cfg_waterfall_center_line(void) { return param_ref<ParamInt>(cfg_instance().p_waterfall_center_line); }
 static ParamInt *cfg_mag_freq(void) { return param_ref<ParamInt>(cfg_instance().p_mag_freq); }
 static ParamInt *cfg_mag_info(void) { return param_ref<ParamInt>(cfg_instance().p_mag_info); }
@@ -174,18 +180,28 @@ static ParamInt *cfg_voice_echo(void) { return param_ref<ParamInt>(cfg_instance(
 static ParamInt *cfg_voice_espeak_voice(void) { return param_ref<ParamInt>(cfg_instance().p_voice_espeak_voice); }
 static ParamInt *cfg_voice_espeak_person(void) { return param_ref<ParamInt>(cfg_instance().p_voice_espeak_person); }
 static ParamInt *cfg_voice_espeak_rate(void) { return param_ref<ParamInt>(cfg_instance().p_voice_espeak_rate); }
+static ParamInt *cfg_voice_cmd_mic(void) { return param_ref<ParamInt>(cfg_instance().p_voice_cmd_mic); }
+static ParamInt *cfg_voice_cmd_load(void) { return param_ref<ParamInt>(cfg_instance().p_voice_cmd_load); }
 static ParamFloat *cfg_play_gain_db(void) { return param_ref<ParamFloat>(cfg_instance().p_play_gain_db); }
 static ParamFloat *cfg_rec_gain_db(void) { return param_ref<ParamFloat>(cfg_instance().p_rec_gain_db); }
 static ParamInt *cfg_rtty_center(void) { return param_ref<ParamInt>(cfg_instance().p_rtty_center); }
 static ParamInt *cfg_rtty_shift(void) { return param_ref<ParamInt>(cfg_instance().p_rtty_shift); }
 static ParamInt *cfg_rtty_rate(void) { return param_ref<ParamInt>(cfg_instance().p_rtty_rate); }
 static ParamInt *cfg_rtty_reverse(void) { return param_ref<ParamInt>(cfg_instance().p_rtty_reverse); }
+static ParamInt *cfg_rtty_squelch(void) { return param_ref<ParamInt>(cfg_instance().p_rtty_squelch); }
+static ParamInt *cfg_rtty_usos(void) { return param_ref<ParamInt>(cfg_instance().p_rtty_usos); }
+static ParamInt *cfg_rtty_afc(void) { return param_ref<ParamInt>(cfg_instance().p_rtty_afc); }
 static ParamInt *cfg_cw_encoder_period(void) { return param_ref<ParamInt>(cfg_instance().p_cw_encoder_period); }
 static ParamInt *cfg_ft8_tx_freq(void) { return param_ref<ParamInt>(cfg_instance().p_ft8_tx_freq); }
 static ParamFloat *cfg_ft8_output_gain_offset(void) { return param_ref<ParamFloat>(cfg_instance().p_ft8_output_gain_offset); }
 static ParamText *cfg_ft8_cq_modifier(void) { return param_ref<ParamText>(cfg_instance().p_ft8_cq_modifier); }
 static ParamText *cfg_qth(void) { return param_ref<ParamText>(cfg_instance().p_qth); }
 static ParamText *cfg_callsign(void) { return param_ref<ParamText>(cfg_instance().p_callsign); }
+static ParamText *cfg_op_name(void) { return param_ref<ParamText>(cfg_instance().p_op_name); }
+static ParamText *cfg_op_qth(void) { return param_ref<ParamText>(cfg_instance().p_op_qth); }
+static ParamInt *cfg_digi_text_save(void) { return param_ref<ParamInt>(cfg_instance().p_digi_text_save); }
+static ParamInt *cfg_digi_auto_log(void) { return param_ref<ParamInt>(cfg_instance().p_digi_auto_log); }
+static ParamInt *cfg_digi_serial(void) { return param_ref<ParamInt>(cfg_instance().p_digi_serial); }
 static ParamInt *cfg_wifi_enabled(void) { return param_ref<ParamInt>(cfg_instance().p_wifi_enabled); }
 static ParamInt *cfg_long_gen(void) { return param_ref<ParamInt>(cfg_instance().p_long_gen); }
 static ParamInt *cfg_long_app(void) { return param_ref<ParamInt>(cfg_instance().p_long_app); }
@@ -232,6 +248,9 @@ static ParamInt *cfg_winlink_bw(void) { return param_ref<ParamInt>(cfg_instance(
 static ParamInt *cfg_winlink_drive(void) { return param_ref<ParamInt>(cfg_instance().p_winlink_drive); }
 static ParamInt *cfg_winlink_registered(void) { return param_ref<ParamInt>(cfg_instance().p_winlink_registered); }
 static ParamInt *cfg_winlink_modem(void) { return param_ref<ParamInt>(cfg_instance().p_winlink_modem); }
+static ParamInt *cfg_jtty_serial(void) { return param_ref<ParamInt>(cfg_instance().p_jtty_serial); }
+static ParamInt *cfg_jtty_tx_freq(void) { return param_ref<ParamInt>(cfg_instance().p_jtty_tx_freq); }
+static ParamInt *cfg_wspr_net(void) { return param_ref<ParamInt>(cfg_instance().p_wspr_net); }
 static ParamInt *cfg_theme(void) { return param_ref<ParamInt>(cfg_instance().p_theme); }
 static ParamInt *cfg_meter_color(void) { return param_ref<ParamInt>(cfg_instance().p_meter_color); }
 static ParamInt *cfg_ft8_info(void) { return param_ref<ParamInt>(cfg_instance().p_ft8_info); }
@@ -265,9 +284,15 @@ extern "C" const cfg_refs_t cfg = {
     .ant_id = &cfg_ant_id,
     .atu_enabled = &cfg_atu_enabled,
     .cat_baud = &cfg_cat_baud,
+    .lan_tx_audio = &cfg_lan_tx_audio,
 
     .qth = &cfg_qth,
     .callsign = &cfg_callsign,
+    .op_name = &cfg_op_name,
+    .op_qth = &cfg_op_qth,
+    .digi_text_save = &cfg_digi_text_save,
+    .digi_auto_log = &cfg_digi_auto_log,
+    .digi_serial = &cfg_digi_serial,
 
     .ui = {
         .auto_level_enabled = &cfg_auto_level_enabled,
@@ -281,6 +306,9 @@ extern "C" const cfg_refs_t cfg = {
         .spectrum_peak_speed = &cfg_spectrum_peak_speed,
         .spectrum_filled = &cfg_spectrum_filled,
         .spectrum_height = &cfg_spectrum_height,
+        .spectrum_3d = &cfg_spectrum_3d,
+        .spectrum_3d_size = &cfg_spectrum_3d_size,
+        .band_plan_region = &cfg_band_plan_region,
 
         .waterfall_center_line = &cfg_waterfall_center_line,
 
@@ -316,6 +344,8 @@ extern "C" const cfg_refs_t cfg = {
         .protocol = &cfg_ft8_protocol,
         .auto_mode = &cfg_ft8_auto,
         .hold_freq = &cfg_ft8_hold_freq,
+        .psk = &cfg_ft8_psk,
+        .psk_min = &cfg_ft8_psk_min,
         .max_repeats = &cfg_ft8_max_repeats,
         .tx_freq = &cfg_ft8_tx_freq,
         .output_gain_offset = &cfg_ft8_output_gain_offset,
@@ -439,6 +469,8 @@ extern "C" const cfg_refs_t cfg = {
         .espeak_voice = &cfg_voice_espeak_voice,
         .espeak_person = &cfg_voice_espeak_person,
         .espeak_rate = &cfg_voice_espeak_rate,
+        .cmd_mic = &cfg_voice_cmd_mic,
+        .cmd_load = &cfg_voice_cmd_load,
     },
     .audio = {
         .play_gain_db = &cfg_play_gain_db,
@@ -449,6 +481,9 @@ extern "C" const cfg_refs_t cfg = {
         .shift = &cfg_rtty_shift,
         .rate = &cfg_rtty_rate,
         .reverse = &cfg_rtty_reverse,
+        .squelch = &cfg_rtty_squelch,
+        .usos = &cfg_rtty_usos,
+        .afc = &cfg_rtty_afc,
     },
     .network = {
         .wifi_enabled = &cfg_wifi_enabled,
@@ -504,6 +539,13 @@ extern "C" const cfg_refs_t cfg = {
         .drive = &cfg_winlink_drive,
         .registered = &cfg_winlink_registered,
         .modem = &cfg_winlink_modem,
+    },
+    .jtty = {
+        .serial = &cfg_jtty_serial,
+        .tx_freq = &cfg_jtty_tx_freq,
+    },
+    .wspr = {
+        .net = &cfg_wspr_net,
     },
 };
 

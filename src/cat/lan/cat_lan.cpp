@@ -38,6 +38,8 @@
 #define TX_BUF_SIZE      500
 #define PURGE_MS         10000
 #define POLL_TIMEOUT_MS  100
+#define CIV_CODE_OK      0xFB  // CI-V answer codes (civ_processor.cpp CODE_OK / CODE_NG)
+#define CIV_CODE_NG      0xFA
 #define AUTH_USERNAME    "root"
 #define AUTH_PASSWORD    "root"
 
@@ -106,6 +108,166 @@ static uint32_t          dsp_audio_sub_id     = DSP_AUDIO_SUB_INVALID;
 // Application ports injected by cat_lan_init().
 static const app_ports_t *g_ports = nullptr;
 
+// PTT keyed by the network client (1C 00 01 on the CI-V port).
+// If the client vanished during TX (computer asleep, program hung or closed
+// badly, Wi-Fi gone) the radio stayed in TX for good: the session was closed
+// on ping timeout or CLOSE, but the PTT was never released, so SSB went on
+// transmitting nothing and AM/FM their carrier. Now a PTT keyed from the
+// network is released when the session ends, and a modem TX also when no
+// TX audio packet has been played for LAN_TX_AUDIO_TIMEOUT. Packets count,
+// not silence: a client keeps sending them through the pauses of speech. A
+// TX the network didn't key (the microphone, the radio's keys, its own apps,
+// the serial/USB CAT) is never touched: 1C 00 01 answers NG while the radio
+// already transmits. All of it runs in the LAN thread
+// (cat_lan_destruct(): after joining it).
+#define LAN_TX_AUDIO_TIMEOUT std::chrono::seconds(3)
+#define LAN_PTT_TX_WAIT      std::chrono::seconds(2)         // keyed, TX not seen yet
+#define LAN_CODEC_LPCM16     0x04                            // wfview: LPCM, 1 channel, 16 bit
+static bool lan_ptt_active  = false;
+static bool lan_ptt_seen_tx = false;
+static bool lan_tx_modem    = false; // the TX keyed from the network is the modem's
+static std::chrono::steady_clock::time_point lan_ptt_on_time;
+static std::chrono::steady_clock::time_point lan_last_tx_audio;
+// The client's TX audio, from its stream request (txenable): 0 Hz = it sends none
+static uint32_t audio_tx_rate  = 0;
+static uint8_t  audio_tx_codec = 0;
+// The radio's front PTT key was pressed (UI thread); the LAN thread takes
+// over from a network TX at its next pass
+static std::atomic<bool> lan_local_ptt{false};
+
+// The network transmits with the modem, i.e. the codec's audio.
+// 1C 00 01 used to go to set_ptt(), and x6100_control_ptt_set() keys the
+// BASE with the radio's own microphone input, while the client's audio goes
+// to wfview_player, i.e. the codec, which reaches the modulator only with
+// x6100_control_modem_set() (as the voice messages, FT8 and the Bluetooth
+// headset do, see bt_audio.c). So over the network the radio's microphone
+// went on the air, never the client's audio: about 1.7 W out of 5 W with the
+// client silent, and the client's voice or digital modes not at all.
+// So a client that sends TX audio (its stream request names a TX rate and
+// LPCM16 mono, see send_capabilities()) keys the modem with 1C 00 01 /
+// 1C 00 00, and its audio is played only while it transmits. Other TX
+// codecs (uLaw, 8 bit, stereo, Opus) would go on the air as noise: 1C 00 01
+// answers NG for them. A client that asks for no TX audio (txenable 0;
+// wfview asks whenever the radio offers it) keys set_ptt() as before, the
+// radio's mic/line input, and that key is not watched either: it is the
+// client's until its 1C 00 00 or the end of its session. The serial/USB CAT
+// is unchanged (set_ptt). Record mode (x6100_voice_rec) is not set: with it
+// the radio did not go into TX (bt_audio.c).
+// Settings > Network TX audio: "Computer" (0, the default) offers TX audio
+// to the client and keys the modem as above; "Radio mic" (1) offers none and
+// treats every client as one that sends none, so the network PTT keys the
+// radio's mic/line input, as OpenX6100 did before network TX audio. wfview
+// always asks for TX audio when it is offered and has no switch for it, so
+// the choice has to be on the radio. Read at each stream request: a change
+// applies at the next connection.
+static bool lan_tx_radio_mic(void) { return cfg.lan_tx_audio()->get() == 1; }
+static bool lan_client_tx_audio(void) { return audio_tx_rate > 0; }
+static bool lan_tx_audio_usable(void) { return audio_tx_rate > 0 && audio_tx_codec == LAN_CODEC_LPCM16; }
+
+static void lan_tx_off(void) {
+    if (lan_tx_modem) {
+        lan_tx_modem = false;
+        g_ports->radio->set_modem(false);
+    } else {
+        g_ports->radio->set_ptt(false);
+    }
+}
+
+static void lan_ptt_release(const char *why) {
+    if (!lan_ptt_active) return;
+    lan_ptt_active  = false;
+    lan_ptt_seen_tx = false;
+    if (!g_ports) return;
+    bool tx = !g_ports->radio->is_rx();
+    lan_tx_off();
+    if (tx) LV_LOG_WARN("LAN: %s, PTT released", why);
+}
+
+// 1C 00 01 / 1C 00 00 from the network client: answered here as the CI-V
+// processor would (1C 00 FB). False: not such a frame. Matched on the first
+// frame of the payload, as process_civ_message() reads it: an unkey sent
+// together with another command must not fall through to set_ptt().
+static bool lan_ptt_write(const uint8_t *civ, size_t len, CivTxPacker &resp, std::string_view *out) {
+    // As handle_ctl_ptt_x1c() reads it (command at [4], state at [6]), so
+    // no 1C 00 set reaches set_ptt() unseen
+    if (len < 8 || civ[4] != 0x1C || civ[5] != 0x00)
+        return false;
+    auto now = std::chrono::steady_clock::now();
+    resp.set_dst_addr(civ[3]);
+    if (civ[6] == 0x01) {
+        if (!lan_ptt_active) {
+            // Already transmitting for something else (FT8, a voice message,
+            // the Bluetooth headset, the microphone): not ours to key, or to
+            // release later. That includes our own last TX until the BASE
+            // reports its end: a re-key in those few tens of ms gets NG, and
+            // the client keys again.
+            if (!g_ports->radio->is_rx() || (lan_client_tx_audio() && !lan_tx_audio_usable())) {
+                *out = resp.set_ng().get_packet();
+                return true;
+            }
+            lan_tx_modem      = lan_client_tx_audio();
+            lan_ptt_active    = true;
+            lan_ptt_seen_tx   = false;
+            lan_ptt_on_time   = now;
+            lan_last_tx_audio = now;
+        }
+        if (lan_tx_modem)
+            g_ports->radio->set_modem(true);
+        else
+            g_ports->radio->set_ptt(true);
+    } else if (civ[6] == 0x00) {
+        // Only our own TX: after the radio's PTT key took over, or once the
+        // TX ended some other way, the key may now be the operator's.
+        if (lan_ptt_active) {
+            lan_tx_off();
+            lan_ptt_active  = false;
+            lan_ptt_seen_tx = false;
+        }
+    } else {
+        return false; // not 00/01: the CI-V processor answers it
+    }
+    *out = resp.set_command(0x1C).set_subcommand(0x00).append_byte(0xFB).get_packet();
+    return true;
+}
+
+// Poll loop, every <= POLL_TIMEOUT_MS
+static void lan_ptt_watchdog(void) {
+    bool key_pressed = lan_local_ptt.exchange(false);
+    if (!g_ports) return;
+    if (!lan_ptt_active) return;
+    auto now = std::chrono::steady_clock::now();
+    if (key_pressed) {
+        // The operator at the radio takes over: the network's modem request
+        // goes (the key itself keys the radio's microphone, and its release
+        // unkeys). A PTT keyed with set_ptt() is left to the key's release.
+        if (lan_tx_modem) {
+            lan_tx_modem = false;
+            g_ports->radio->set_modem(false);
+        }
+        lan_ptt_active   = false;
+        lan_ptt_seen_tx  = false;
+        LV_LOG_WARN("LAN: PTT key pressed on the radio, network TX released");
+        return;
+    }
+    // A key of the radio's microphone (set_ptt(), a client with no TX audio)
+    // is not watched: as every network key before network TX audio, it is
+    // the client's until its 1C 00 00 or the end of its session.
+    if (!lan_tx_modem) return;
+    bool rx = g_ports->radio->is_rx();
+    if (!rx) {
+        lan_ptt_seen_tx = true;
+    } else if (lan_ptt_seen_tx || now - lan_ptt_on_time >= LAN_PTT_TX_WAIT) {
+        // Back in RX some other way, or the TX was refused: not ours to
+        // watch any more, or a later microphone PTT would be released. The
+        // modem request is withdrawn, so it cannot key the radio again.
+        LV_LOG_WARN("LAN: network TX %s", lan_ptt_seen_tx ? "ended on the radio" : "refused");
+        lan_ptt_release("TX ended on the radio, or refused");
+        return;
+    }
+    if (now - lan_last_tx_audio >= LAN_TX_AUDIO_TIMEOUT)
+        lan_ptt_release("TX audio stopped for 3 s");
+}
+
 // DSP PSD subscription backing the CI-V scope streamer.
 static uint32_t scope_psd_sub_id = PSD_SUB_INVALID;
 
@@ -152,6 +314,66 @@ static void cleanup_audio();
 
 static uint32_t make_my_id(uint16_t port) {
     return (uint32_t)port;
+}
+
+static bool same_endpoint(const sockaddr_in *a, const sockaddr_in *b) {
+    return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;
+}
+
+// Past a login with the right username and password.
+static bool logged_in(void) {
+    return auth_state >= ST_AUTH_PENDING;
+}
+
+static bool from_ctrl_ip(const sockaddr_in *src) {
+    return client_ctrl_valid && client_ctrl.sin_addr.s_addr == src->sin_addr.s_addr;
+}
+
+static bool is_ayt(const uint8_t *buf, size_t len) {
+    return len == CONTROL_SIZE && ((const control_packet_t *)buf)->type == 0x03;
+}
+
+// One gate per port, checked before a packet is looked at, as wfview's own
+// server does: anything that could key the radio, change it, read what it
+// sent or end the session comes only from the client that logged in.
+//
+// Control port: an are-you-there starts a session, but not over a logged-in
+// one from another computer (that one ends after PING_TIMEOUT_SEC without
+// pings); everything else only from the client that said are-you-there.
+static bool control_allowed(const uint8_t *buf, size_t len, const sockaddr_in *src) {
+    if (len < CONTROL_SIZE) return false;
+    if (is_ayt(buf, len)) return !logged_in() || from_ctrl_ip(src);
+    return client_ctrl_valid && same_endpoint(src, &client_ctrl);
+}
+
+// CI-V and audio ports: the handshake only from the logged-in client's IP,
+// everything after it only from the address and port that made it.
+static bool civ_allowed(const uint8_t *buf, size_t len, const sockaddr_in *src) {
+    if (len < CONTROL_SIZE) return false;
+    if (is_ayt(buf, len)) return logged_in() && from_ctrl_ip(src);
+    return client_civ_valid && same_endpoint(src, &client_civ);
+}
+
+static bool audio_allowed(const uint8_t *buf, size_t len, const sockaddr_in *src) {
+    if (len < CONTROL_SIZE) return false;
+    if (is_ayt(buf, len)) return logged_in() && from_ctrl_ip(src);
+    return client_audio_valid && same_endpoint(src, &client_audio);
+}
+
+// Drops what belongs to the session: audio, the CI-V client, the scope
+// stream, the queues. The control client and auth_state are the caller's.
+static void end_session(void) {
+    // A PTT keyed from the network never outlives its session (close, ping
+    // timeout, a new are-you-there or login)
+    lan_ptt_release("session ended");
+    cleanup_audio();
+    audio_tx_rate  = 0;  // the next session says its own
+    audio_tx_codec = 0;
+    client_civ_valid = false;
+    scope_streamer_set_notify(nullptr);
+    send_queue.clear();
+    { std::lock_guard<std::mutex> lock(tx_mutex); tx_buffer.clear(); }
+    { std::lock_guard<std::mutex> lock(missing_mutex); rx_missing.clear(); }
 }
 
 static bool udp_send(int fd, const void *data, size_t len, const sockaddr_in *dst) {
@@ -269,14 +491,9 @@ static void process_control_packet(const uint8_t *buf, size_t len, const sockadd
     // Close on control port
     if (in->type == CTL_TYPE_CLOSE) {
         LV_LOG_INFO("LAN: close received on control port");
-        cleanup_audio();
+        end_session();
         client_ctrl_valid = false;
-        client_civ_valid  = false;
-        scope_streamer_set_notify(nullptr);
         auth_state = ST_LISTENING;
-        send_queue.clear();
-        { std::lock_guard<std::mutex> lock(tx_mutex); tx_buffer.clear(); }
-        { std::lock_guard<std::mutex> lock(missing_mutex); rx_missing.clear(); }
         return;
     }
 
@@ -308,27 +525,16 @@ static void process_control_packet(const uint8_t *buf, size_t len, const sockadd
     default:
         if (in->type == 0x03) {
             LV_LOG_INFO("LAN: re-AYT received, restarting auth");
-            cleanup_audio();
+            end_session();
             client_ctrl       = *src;
             client_ctrl_valid = true;
             remote_id         = in->sentid;
             last_ping_time    = std::chrono::steady_clock::now();
-            client_civ_valid  = false;
-            scope_streamer_set_notify(nullptr);
             token             = 0;
             send_seq          = 1;
             civ_send_seq      = 0;
             auth_seq          = 0x30;
             tok_request       = 0;
-            {
-                std::lock_guard<std::mutex> lock(tx_mutex);
-                tx_buffer.clear();
-            }
-            {
-                std::lock_guard<std::mutex> lock(missing_mutex);
-                rx_missing.clear();
-            }
-            send_queue.clear();
             send_control(fd_control, 0x04, 0, false, &client_ctrl);
             send_control(fd_control, 0x06, 0x01, false, &client_ctrl);
             auth_state = ST_AYT_SENT;
@@ -339,11 +545,16 @@ static void process_control_packet(const uint8_t *buf, size_t len, const sockadd
 
 // ---- Login / Token / ConnInfo handlers -----------------------------------
 
+// A 16-byte login field holds exactly `want` (up to its first zero, or all
+// 16 bytes), as wfview's server compares with strcmp: "rootx" is not "root".
+static bool login_field_is(const char field[16], const void *want, int want_len) {
+    return (int)strnlen(field, 16) == want_len && std::memcmp(field, want, (size_t)want_len) == 0;
+}
+
 static void handle_login_packet(const uint8_t *buf, size_t len) {
     if (len < sizeof(login_packet_t)) return;
     // New login means old connection is dead — clean up scope callback and audio
-    cleanup_audio();
-    scope_streamer_set_notify(nullptr);
+    end_session();
     const login_packet_t *in = (const login_packet_t *)buf;
 
     uint8_t expected_user[16], expected_pass[16];
@@ -351,12 +562,10 @@ static void handle_login_packet(const uint8_t *buf, size_t len) {
     passcode_encode(AUTH_USERNAME, (int)std::strlen(AUTH_USERNAME), expected_user, &ulen);
     passcode_encode(AUTH_PASSWORD, (int)std::strlen(AUTH_PASSWORD), expected_pass, &plen);
 
-    bool user_ok = (ulen <= 16 && std::memcmp(in->username, expected_user, (size_t)ulen) == 0);
-    bool pass_ok = (plen <= 16 && std::memcmp(in->password, expected_pass, (size_t)plen) == 0);
-
-    if (!user_ok || !pass_ok) {
-        LV_LOG_WARN("LAN: invalid credentials");
-    }
+    // The password encoded, or plain (wfview's server takes both)
+    bool user_ok = login_field_is(in->username, expected_user, ulen);
+    bool pass_ok = login_field_is(in->password, expected_pass, plen) ||
+                   login_field_is(in->password, AUTH_PASSWORD, (int)std::strlen(AUTH_PASSWORD));
 
     remote_id   = in->sentid;
     tok_request = in->tokrequest;
@@ -373,6 +582,16 @@ static void handle_login_packet(const uint8_t *buf, size_t len) {
     resp.requestreply = 0x02;
     resp.innerseq     = htons(auth_seq++);
     resp.tokrequest   = tok_request;
+
+    if (!user_ok || !pass_ok) {
+        // As wfview's own server: the client shows "Invalid Username/Password"
+        resp.error = 0xFEFFFFFF;
+        send_tracked(fd_control, (const uint8_t *)&resp, sizeof(resp), &client_ctrl);
+        auth_state = ST_LOGIN_PENDING;
+        LV_LOG_WARN("LAN: invalid credentials, login refused");
+        return;
+    }
+
     resp.error        = 0;
     std::strncpy(resp.connection, "WFVIEW", sizeof(resp.connection) - 1);
 
@@ -383,6 +602,10 @@ static void handle_login_packet(const uint8_t *buf, size_t len) {
 
 static void handle_token_packet(const uint8_t *buf, size_t len) {
     if (len < sizeof(token_packet_t)) return;
+    if (!logged_in()) {
+        LV_LOG_WARN("LAN: token request without a login, ignoring");
+        return;
+    }
     const token_packet_t *in = (const token_packet_t *)buf;
 
     bool is_new_token = (in->requesttype == 0x02);
@@ -445,6 +668,15 @@ static void send_capabilities(void) {
     std::strncpy(rad->name, "X6100", sizeof(rad->name) - 1);
     rad->civ = LOCAL_ADDRESS;
     rad->baudrate = htonl(19200U);
+    // TX audio from the client: every sample rate, as wfview's own server
+    // says (wfview's icomserver.cpp). With 0, wfview takes it that the
+    // radio has no TX audio and never sends any (icomudphandler.cpp).
+    // Settings > Network TX audio = Radio mic: none offered, so wfview
+    // sends none and its PTT keys the radio's mic/line input (set_ptt()).
+    if (!lan_tx_radio_mic()) {
+        rad->txsample = 0x8b01;
+        rad->enablea  = 0x01;
+    }
 
     send_tracked(fd_control, buf, sizeof(buf), &client_ctrl);
 }
@@ -472,6 +704,10 @@ static void send_conninfo(void) {
 }
 
 static void handle_conninfo_packet(const uint8_t *buf, size_t len) {
+    if (!logged_in()) {
+        LV_LOG_WARN("LAN: stream request without a login, ignoring");
+        return;
+    }
     LV_LOG_INFO("LAN: stream request received");
 
     // Parse client-requested audio sample rate from conninfo
@@ -481,6 +717,27 @@ static void handle_conninfo_packet(const uint8_t *buf, size_t len) {
             audio_rx_rate = (int)ntohl(in->rxsample);
             LV_LOG_INFO("LAN: client requests audio rx rate %d Hz", audio_rx_rate);
         }
+        // Its TX audio (0 Hz: none): the player plays it at this rate. wfview
+        // fills txsample even with TX audio off: txenable says whether it
+        // sends any.
+        // Settings > Network TX audio = Radio mic: as if it asked for none,
+        // also for a client that asks anyway.
+        bool     tx    = in->txenable && !lan_tx_radio_mic();
+        uint32_t rate  = tx ? ntohl(in->txsample) : 0;
+        uint8_t  codec = tx ? in->txcodec : 0;
+        bool changed = rate != audio_tx_rate || codec != audio_tx_codec;
+        if (changed && lan_ptt_active)
+            lan_ptt_release("TX audio changed");
+        audio_tx_rate  = rate;
+        audio_tx_codec = codec;
+        if (changed && wfview_player) { // made at the audio handshake: again, at the new rate
+            g_ports->audio->player_release(wfview_player);
+            uint32_t prate = lan_tx_audio_usable() ? audio_tx_rate : (uint32_t)audio_rx_rate;
+            wfview_player  = g_ports->audio->create_player(prate, 1);
+            if (!wfview_player) LV_LOG_ERROR("LAN/AUDIO: failed to create audio player");
+        }
+        LV_LOG_INFO("LAN: client TX audio %u Hz, codec 0x%02X%s", (unsigned)audio_tx_rate, audio_tx_codec,
+                    lan_client_tx_audio() && !lan_tx_audio_usable() ? " (not supported: no TX)" : "");
     }
 
     // Clear any stale scope callback before registering new one
@@ -561,11 +818,7 @@ static void process_audio_packet(const uint8_t *buf, size_t len, const sockaddr_
     // Handshake: associate audio client with control client by IP
     if (len == CONTROL_SIZE) {
         if (hdr->type == 0x03) {
-            // Must have an authenticated control client from the same IP
-            if (!client_ctrl_valid || client_ctrl.sin_addr.s_addr != src->sin_addr.s_addr) {
-                LV_LOG_WARN("LAN/AUDIO: AYT from unknown IP, ignoring");
-                return;
-            }
+            // audio_allowed(): from the logged-in control client's IP
             client_audio       = *src;
             client_audio_valid = true;
             remote_id          = hdr->sentid;
@@ -573,11 +826,13 @@ static void process_audio_packet(const uint8_t *buf, size_t len, const sockaddr_
 
             // Create PulseAudio playback stream for incoming network audio
             if (!wfview_player) {
-                wfview_player = g_ports->audio->create_player((uint32_t)audio_rx_rate, 1);
+                // The client's TX audio: its TX rate (as its RX rate before)
+                uint32_t rate = lan_tx_audio_usable() ? audio_tx_rate : (uint32_t)audio_rx_rate;
+                wfview_player = g_ports->audio->create_player(rate, 1);
                 if (!wfview_player) {
                     LV_LOG_ERROR("LAN/AUDIO: failed to create audio player");
                 } else {
-                    LV_LOG_INFO("LAN/AUDIO: created player at %d Hz", audio_rx_rate);
+                    LV_LOG_INFO("LAN/AUDIO: created player at %u Hz", (unsigned)rate);
                 }
             }
 
@@ -595,6 +850,7 @@ static void process_audio_packet(const uint8_t *buf, size_t len, const sockaddr_
             LV_LOG_INFO("LAN/AUDIO: ready");
         } else if (hdr->type == CTL_TYPE_CLOSE) {
             LV_LOG_INFO("LAN/AUDIO: close received");
+            lan_ptt_release("client closed the audio stream");
             cleanup_audio();
         }
         return;
@@ -605,13 +861,19 @@ static void process_audio_packet(const uint8_t *buf, size_t len, const sockaddr_
         if (!client_audio_valid) return;
 
         const audio_packet_t *ap = (const audio_packet_t *)buf;
-        if (ap->ident != 0x0080) return;
+        // wfview marks 160-byte parts 0x9781 (icomudpaudio.cpp), others 0x0080
+        if (ap->ident != 0x0080 && ap->ident != 0x9781) return;
 
         uint16_t datalen = ntohs(ap->datalen);
         size_t payload_offset = AUDIO_SIZE;
         if (payload_offset + datalen > len) return;
 
-        if (wfview_player) {
+        // wfview sends its TX audio all the time: played only while the
+        // network transmits, never into the codec under FT8, a voice message
+        // or the Bluetooth headset, or in RX. Only audio played feeds the
+        // watchdog: a TX with no player is released after 3 s.
+        if (wfview_player && lan_tx_audio_usable() && lan_ptt_active && lan_tx_modem) {
+            lan_last_tx_audio = std::chrono::steady_clock::now();
             const int16_t *pcm = (const int16_t *)(buf + payload_offset);
             size_t nsamples = datalen / 2;
             g_ports->audio->player_send(wfview_player, const_cast<int16_t *>(pcm), nsamples);
@@ -664,6 +926,8 @@ static void process_civ_packet(const uint8_t *buf, size_t len, const sockaddr_in
     switch (len) {
     case CONTROL_SIZE:
         if (hdr->type == 0x03) {
+            // A new CI-V stream: the old one can no longer unkey
+            lan_ptt_release("new CI-V stream");
             client_civ       = *src;
             client_civ_valid = true;
             remote_id        = hdr->sentid;
@@ -709,6 +973,8 @@ static void process_civ_packet(const uint8_t *buf, size_t len, const sockaddr_in
             send_tracked(fd_civ, (const uint8_t *)&resp, sizeof(resp), &client_civ);
         } else if (oc->magic == MAGIC_CLOSE) {
             LV_LOG_INFO("LAN/CIV: close received");
+            // Its 1C 00 00 could no longer come in (civ_allowed())
+            lan_ptt_release("client closed the CI-V stream");
             client_civ_valid = false;
             scope_streamer_set_notify(nullptr);
         }
@@ -721,10 +987,39 @@ static void process_civ_packet(const uint8_t *buf, size_t len, const sockaddr_in
             if (in->type != 0x01 && in->reply == (uint8_t)0xC1) {
                 uint16_t civ_dlen = in->datalen;
                 size_t payload_offset = PING_SIZE;
-                if (payload_offset + civ_dlen <= len && civ_dlen >= FRAME_ADD_LEN + 2) {
-                    const uint8_t *civ_payload = buf + payload_offset;
+                // A frame without data (FE FE A4 E0 cmd FD) is 6 bytes: the
+                // reads 03, 04, 07, 0F, 10 and 11. They used to be dropped
+                // here (minimum 7) with no answer, while the serial CAT
+                // (cat.cpp) answers anything longer than 5 bytes.
+                // A whole frame only, starting at the payload's first byte and
+                // cut as the serial CAT cuts it (cat.cpp, feed()): extra FE
+                // preamble bytes skipped, the frame ends at the first FD after
+                // the header, the rest of the payload is ignored. Without
+                // an FD a 6-byte payload such as FE FE A4 E0 1A 01 reached a
+                // handler's write branch with no data (an empty view read at
+                // [0]). Answers are not commands: OK and NG (FB/FA), and
+                // anything from our own address (the radio's answers echoed
+                // back), so nothing can loop with a client that echoes.
+                const uint8_t *civ_payload = buf + payload_offset;
+                if (payload_offset + civ_dlen <= len) {
+                    while (civ_dlen > 2 && civ_payload[0] == FRAME_PRE && civ_payload[1] == FRAME_PRE &&
+                           civ_payload[2] == FRAME_PRE) {
+                        civ_payload++;
+                        civ_dlen--;
+                    }
+                    if (civ_dlen > FRAME_ADD_LEN) {
+                        const void *end = memchr(civ_payload + FRAME_ADD_LEN, FRAME_END, civ_dlen - FRAME_ADD_LEN);
+                        if (end) civ_dlen = (uint16_t)((const uint8_t *)end - civ_payload + 1);
+                    }
+                }
+                if (payload_offset + civ_dlen <= len && civ_dlen >= FRAME_ADD_LEN + 1 &&
+                    civ_payload[0] == FRAME_PRE && civ_payload[1] == FRAME_PRE &&
+                    civ_payload[civ_dlen - 1] == FRAME_END && civ_payload[3] != LOCAL_ADDRESS &&
+                    civ_payload[4] != CIV_CODE_OK && civ_payload[4] != CIV_CODE_NG) {
                     CivPacketView req(civ_payload, civ_dlen);
-                    auto resp = process_civ_message(req, resp_packer);
+                    std::string_view resp;
+                    if (!lan_ptt_write(civ_payload, civ_dlen, resp_packer, &resp))
+                        resp = process_civ_message(req, resp_packer);
                     if (!resp.empty()) {
                         civ_data_send(reinterpret_cast<const uint8_t *>(resp.data()), resp.size());
                     }
@@ -872,7 +1167,7 @@ static void cat_lan_thread() {
             socklen_t src_len = sizeof(src);
             ssize_t n = recvfrom(fd_control, recv_buf, sizeof(recv_buf), 0,
                                  (sockaddr *)&src, &src_len);
-            if (n > 0) {
+            if (n > 0 && control_allowed(recv_buf, (size_t)n, &src)) {
                 const control_packet_t *hdr = (const control_packet_t *)recv_buf;
                 if (hdr->type == 0 && (size_t)n == LOGIN_SIZE) {
                     handle_login_packet(recv_buf, (size_t)n);
@@ -892,7 +1187,7 @@ static void cat_lan_thread() {
             socklen_t src_len = sizeof(src);
             ssize_t n = recvfrom(fd_civ, recv_buf, sizeof(recv_buf), 0,
                                  (sockaddr *)&src, &src_len);
-            if (n > 0) {
+            if (n > 0 && civ_allowed(recv_buf, (size_t)n, &src)) {
                 process_civ_packet(recv_buf, (size_t)n, &src, resp_packer);
             }
         }
@@ -917,34 +1212,26 @@ static void cat_lan_thread() {
             socklen_t src_len = sizeof(src);
             ssize_t n = recvfrom(fd_audio, recv_buf, sizeof(recv_buf), 0,
                                  (sockaddr *)&src, &src_len);
-            if (n > 0) {
+            if (n > 0 && audio_allowed(recv_buf, (size_t)n, &src)) {
                 process_audio_packet(recv_buf, (size_t)n, &src);
             }
         }
 
         // Periodic maintenance
-        if (auth_state >= ST_CIV_ACTIVE && client_ctrl_valid) {
+        // From the login on: a logged-in client that stops pinging frees the
+        // radio for another computer (control_allowed())
+        if (logged_in() && client_ctrl_valid) {
             auto now = std::chrono::steady_clock::now();
             auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
                 now - last_ping_time).count();
             if (elapsed >= PING_TIMEOUT_SEC) {
                 LV_LOG_WARN("LAN: ping timeout (%llds), disconnecting", (long long)elapsed);
-                cleanup_audio();
+                end_session();
                 client_ctrl_valid = false;
-                client_civ_valid  = false;
-                scope_streamer_set_notify(nullptr);
                 auth_state = ST_LISTENING;
-                {
-                    std::lock_guard<std::mutex> lock(tx_mutex);
-                    tx_buffer.clear();
-                }
-                {
-                    std::lock_guard<std::mutex> lock(missing_mutex);
-                    rx_missing.clear();
-                }
-                send_queue.clear();
             }
         }
+        lan_ptt_watchdog();
         check_retransmit();
         purge_buffer();
     }
@@ -1050,6 +1337,10 @@ int cat_lan_init(const app_ports_t *ports) {
     return 0;
 }
 
+void cat_lan_local_ptt(void) {
+    lan_local_ptt.store(true);
+}
+
 void cat_lan_destruct(void) {
     scope_streamer_set_notify(nullptr);
     scope_streamer_set_active_cb(nullptr);
@@ -1079,6 +1370,7 @@ void cat_lan_destruct(void) {
         delete thread;
         thread = nullptr;
     }
+    lan_ptt_release("LAN server stopped");
     if (fd_audio >= 0)         { close(fd_audio);         fd_audio         = -1; }
     if (fd_control >= 0)       { close(fd_control);       fd_control       = -1; }
     if (fd_civ >= 0)           { close(fd_civ);           fd_civ           = -1; }
@@ -1087,6 +1379,8 @@ void cat_lan_destruct(void) {
     client_ctrl_valid = false;
     client_civ_valid  = false;
     client_audio_valid = false;
+    audio_tx_rate     = 0;
+    audio_tx_codec    = 0;
     auth_state        = ST_LISTENING;
     token             = 0;
     send_seq          = 1;

@@ -13,14 +13,14 @@
 extern "C" {
 #endif
 
-// Protocol type as stored in the digital_modes.type column (0 = FT8, 1 = FT4,
-// 2 = JS8, 3 = JS8 on GhostNet's frequencies). Values are part of the DB
-// format and must not be changed.
+// Protocol type as stored in the digital_modes.type column. Values are part
+// of the DB format: each is written out and never reused or changed.
 typedef enum {
-    CFG_DIG_TYPE_FT8,
-    CFG_DIG_TYPE_FT4,
+    CFG_DIG_TYPE_FT8 = 0,
+    CFG_DIG_TYPE_FT4 = 1,
     CFG_DIG_TYPE_JS8 = 2,
-    CFG_DIG_TYPE_JS8_GHOSTNET = 3,
+    CFG_DIG_TYPE_JS8_GHOSTNET = 3,  /* JS8 on GhostNet's frequencies */
+    CFG_DIG_TYPE_FT2 = 4,
 } cfg_digital_type_t;
 
 // Load the next (dir > 0), closest (dir == 0) or previous (dir < 0) digital
@@ -28,6 +28,11 @@ typedef enum {
 // apply it (frequency + mode). Returns true on success; on NOT_FOUND or a DB
 // error returns false and leaves the frequency, mode and label unchanged.
 bool cfg_digital_load(int8_t dir, cfg_digital_type_t type);
+
+// Tune to a frequency that is not in the table (the FT8 window's list of
+// every FT8/FT4 frequency): as a load would, with `label` for
+// cfg_digital_label_get().
+void cfg_digital_set(int32_t freq, int32_t mode, const char *label);
 
 // Label of the last successfully loaded preset. Borrowed pointer: valid until
 // the next successful cfg_digital_load() call; empty string before any

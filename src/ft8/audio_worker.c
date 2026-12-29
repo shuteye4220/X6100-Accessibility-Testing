@@ -23,6 +23,7 @@
 #include <ft8lib/constants.h>
 
 #include "worker.h"
+#include "ft2.h"
 
 /* Waterfall display width in pixels; used to size the FFT so each pixel maps
  * to one bin over the visible band. Matches dialog_ft8.c. */
@@ -63,10 +64,7 @@ struct audio_worker_s {
 /* ---------- small helpers ---------------------------------------------- */
 
 static bool get_time_slot(ftx_protocol_t proto, struct timespec now, float *sec_since_start) {
-    float sec = (now.tv_sec % 60) + now.tv_nsec / 1.0e9f;
-    float slot_time = (proto == FTX_PROTOCOL_FT4) ? FT4_SLOT_TIME : FT8_SLOT_TIME;
-    *sec_since_start = fmodf(sec, slot_time);
-    return ((int)(sec / slot_time) % 2) != 0;
+    return ftx_slot_pos(proto, now, sec_since_start);
 }
 
 static void msleep_interruptible(audio_worker_t *w, long ms) {
@@ -127,6 +125,13 @@ static void decode_cb(const char *text, int snr, float freq_hz, float time_sec, 
     }
 }
 
+static void extra_decode_cb(const char *text, int snr, float freq_hz, float time_sec, bool odd, int64_t start_ms,
+                            void *user) {
+    slot_info_t  info = {.odd = odd, .start_ms = start_ms};
+    decode_ctx_t dc   = {.w = (audio_worker_t *)user, .info = &info};
+    decode_cb(text, snr, freq_hz, time_sec, &dc);
+}
+
 /* ---------- RX frame pump --------------------------------------------- */
 
 static void rx_consume_frames(audio_worker_t *w, const slot_info_t *info,
@@ -157,8 +162,10 @@ static void rx_consume_frames(audio_worker_t *w, const slot_info_t *info,
             break;
         }
 
-        spgramf_write(w->sg, block, w->block_size);
-        maybe_emit_psd(w, info, sec_since_slot_start);
+        if (w->cb.on_psd) { /* the waterfall may listen for itself (app_wf.c) */
+            spgramf_write(w->sg, block, w->block_size);
+            maybe_emit_psd(w, info, sec_since_slot_start);
+        }
 
         ftx_worker_put_rx_samples(block, w->block_size);
 
@@ -188,7 +195,16 @@ static void *worker_main(void *arg) {
         float sec_since_slot_start = 0.0f;
         bool  new_odd  = get_time_slot(w->proto, now, &sec_since_slot_start);
         bool  new_slot = (new_odd != info.odd);
+        int64_t start_ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000 -
+                           (int64_t)(sec_since_slot_start * 1000.0f);
 
+        if (info.start_ms == 0) {
+            info.start_ms = start_ms;
+        }
+
+        /* Before the frames: a full slot goes to the extra passes as it fills,
+         * just ahead of the boundary. */
+        ftx_worker_extra_slot(info.odd, info.start_ms);
         rx_consume_frames(w, &info, sec_since_slot_start);
 
         if (new_slot) {
@@ -201,12 +217,16 @@ static void *worker_main(void *arg) {
             if (w->cb.on_slot_end) {
                 w->cb.on_slot_end(&info, w->cb.ctx);
             }
-            info.odd = new_odd;
+            info.odd      = new_odd;
+            info.start_ms = start_ms;
         }
 
         if (w->cb.on_tick) {
             w->cb.on_tick(&info, new_slot, sec_since_slot_start, w->cb.ctx);
         }
+
+        /* What the extra passes have found (FT8/FT4, ft8/worker.c) */
+        ftx_worker_decode_more(extra_decode_cb, w);
 
         if (!new_slot && !atomic_load(&w->stop_req)) {
             msleep_interruptible(w, 100);
@@ -246,13 +266,16 @@ audio_worker_t *audio_worker_create(int audio_sample_rate,
     w->audio_buf = cbufferf_create(audio_sample_rate * 3);
     if (!w->audio_buf) goto fail;
 
-    w->sg = spgramf_create(w->nfft, LIQUID_WINDOW_HANN, w->nfft, w->nfft / 2);
-    if (!w->sg) goto fail;
+    if (w->cb.on_psd) { /* the waterfall may listen for itself (app_wf.c) */
+        w->sg = spgramf_create(w->nfft, LIQUID_WINDOW_HANN, w->nfft, w->nfft / 2);
+        if (!w->sg) goto fail;
 
-    w->psd = (float *)malloc(w->nfft * sizeof(float));
-    if (!w->psd) goto fail;
+        w->psd = (float *)malloc(w->nfft * sizeof(float));
+        if (!w->psd) goto fail;
+    }
 
     ftx_worker_init(w->sample_rate, proto);
+    ftx_worker_set_filter(filter_low_hz, filter_high_hz);
     w->block_size          = ftx_worker_get_block_size();
     if (w->block_size <= 0) goto fail;
 

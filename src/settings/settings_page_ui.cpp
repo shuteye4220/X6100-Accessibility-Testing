@@ -72,8 +72,9 @@ static action_items_t long_action_items[] = {
     {.label = " Speak here ",      .action = ACTION_VOICE_HERE  },
     {.label = " Speak memory ",    .action = ACTION_VOICE_MEMORY},
     {.label = " Speak signals ",   .action = ACTION_VOICE_SIGNALS},
+    {.label = " OpenVoiceCommand ", .action = ACTION_VOICE_CMD  },
     {.label = " APP RTTY ",        .action = ACTION_APP_RTTY    },
-    {.label = " APP FT8 ",         .action = ACTION_APP_FT8     },
+    {.label = " APP FT8/4/2 ",     .action = ACTION_APP_FT8     },
     {.label = " APP SWR Scan ",    .action = ACTION_APP_SWRSCAN },
     {.label = " APP GPS ",         .action = ACTION_APP_GPS     },
     {.label = " APP Settings",     .action = ACTION_APP_SETTINGS},
@@ -165,6 +166,7 @@ static action_items_t hmic_action_items[] = {
     {.label = " Speak signals ",   .action = ACTION_VOICE_SIGNALS},
     {.label = " NR toggle ",       .action = ACTION_NR_TOGGLE },
     {.label = " NB toggle ",       .action = ACTION_NB_TOGGLE },
+    {.label = " OpenVoiceCommand ", .action = ACTION_VOICE_CMD },
     {.label = NULL,                .action = ACTION_NONE      }
 };
 
@@ -428,6 +430,42 @@ static void make_spectrum_height(SettingsPage &page) {
     page.row++;
 }
 
+/***** SPECTRUM 3D, 3D SIZE *****/
+
+static void make_spectrum_3d(SettingsPage &page) {
+    lv_obj_t *obj;
+
+    page.label("Spectrum 3D");
+
+    obj = page.cell(1, 3, SMALL_3);
+
+    obj = page.switch_bool(obj, *cfg.ui.spectrum_3d());
+    lv_obj_add_event_cb(obj, settings_change_bg_opa_cb, LV_EVENT_FOCUSED, &page);
+    lv_obj_add_event_cb(obj, settings_change_bg_opa_cb, LV_EVENT_DEFOCUSED, &page);
+    lv_obj_set_width(obj, SMALL_3 - 30);
+
+    page.row++;
+
+    page.label("3D size");
+
+    obj = page.cell(1, 6, SMALL_6);
+    obj = page.slider_int(obj, *cfg.ui.spectrum_3d_size(), 35, 55, 5, SMALL_6 - 120, "%d %%");
+
+    lv_obj_add_event_cb(obj, settings_change_bg_opa_cb, LV_EVENT_FOCUSED, &page);
+    lv_obj_add_event_cb(obj, settings_change_bg_opa_cb, LV_EVENT_DEFOCUSED, &page);
+
+    page.row++;
+
+    /* the band bar under the 3D view: Auto takes the QTH Grid locator's region */
+    page.label("Band plan");
+    obj = page.dropdown_int(page.grid, *cfg.ui.band_plan_region(), " Auto (QTH) \n Region 1 \n Region 2 \n Region 3");
+    lv_obj_set_size(obj, SMALL_6, 56);
+    lv_obj_set_grid_cell(obj, LV_GRID_ALIGN_START, 1, 6, LV_GRID_ALIGN_CENTER, page.row, 1);
+    lv_obj_center(obj);
+
+    page.row++;
+}
+
 /***** WATERFALL CENTER LINE *****/
 
 static void make_waterfall_line(SettingsPage &page) {
@@ -478,7 +516,7 @@ static void make_s_meter_offset(SettingsPage &page) {
     page.label("S-meter offset");
 
     lv_obj_t *obj = page.cell(1, 6, SMALL_6);
-    obj           = page.slider_int(obj, *cfg.ui.s_meter_offset(), -30, 30, 1, SMALL_6 - 120, "%d dB");
+    obj           = page.slider_int(obj, *cfg.ui.s_meter_offset(), -10, 10, 1, SMALL_6 - 120, "%d dB");
 
     lv_obj_add_event_cb(obj, settings_change_bg_opa_cb, LV_EVENT_FOCUSED, &page);
     lv_obj_add_event_cb(obj, settings_change_bg_opa_cb, LV_EVENT_DEFOCUSED, &page);
@@ -771,6 +809,7 @@ void make_ui_page(SettingsPage &page) {
     make_spectrum_fill_peak(page);
     make_spectrum_beta_peak_hold_speed(page);
     make_spectrum_height(page);
+    make_spectrum_3d(page);
     page.delimiter();
 
     make_waterfall_line(page);

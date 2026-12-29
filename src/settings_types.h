@@ -30,10 +30,13 @@ typedef enum {
     ACTION_NR_TOGGLE,
     ACTION_NB_TOGGLE,
 
+    /* Saved on the card too: a fixed value, clear of the list above. */
+    ACTION_VOICE_CMD = 50,
+
     /* The ACTION_APP_* values are saved on the card (long-press keys), so
      * each is written out and never reused or changed; a new app takes
      * the next free number. 109 WeFax, 110 NavTex, 111 SSTV (Murus),
-     * 112 JS8, 117 Channels are taken. */
+     * 112 JS8, 117 Channels, 118 JTTY, 119 DSC are taken. */
     ACTION_APP_RTTY = 100,
     ACTION_APP_FT8,
     ACTION_APP_SWRSCAN,
@@ -47,6 +50,8 @@ typedef enum {
      * line below its name, so they can be merged in any order. */
     /* WeFax */
     ACTION_APP_WEFAX = 109,
+    /* NavTex */
+    ACTION_APP_NAVTEX = 110,
     /* SSTV */
     ACTION_APP_SSTV = 111,
     /* JS8 */
@@ -54,11 +59,18 @@ typedef enum {
      * so its number is never stored. */
     ACTION_APP_JS8 = 112,
     /* WSPR */
+    ACTION_APP_WSPR = 113,
     /* PSK31 */
+    ACTION_APP_PSK = 114,
     /* Olivia */
+    ACTION_APP_OLIVIA = 115,
     ACTION_APP_BT = 116,
     /* Channels: Hany's Channel List, also without the hand mic's V/M key */
     ACTION_APP_CHANNELS = 117,
+    /* JTTY: APP menu only, not a long-press action */
+    ACTION_APP_JTTY = 118,
+    /* DSC: APP menu only, not a long-press action */
+    ACTION_APP_DSC = 119,
 
     /* Apps of this fork, in a range of their own, out of mainline's way. */
     ACTION_APP_WINLINK = 190, /* a modem (xara, Mercury, ardopcf) and Pat (dialog_winlink.c) */
@@ -118,3 +130,15 @@ typedef enum {
     VOICE_LCD,
     VOICE_ALWAYS
 } voice_mode_t;
+
+/* OpenVoiceCommand: the microphone that hears a command (voice_cmd_mic) */
+typedef enum {
+    VOICE_CMD_MIC_BUILTIN = 0,
+    VOICE_CMD_MIC_HAND,
+} voice_cmd_mic_t;
+
+/* OpenVoiceCommand: when the recogniser loads (voice_cmd_load) */
+typedef enum {
+    VOICE_CMD_LOAD_AT_KEY = 0,      /* the first press of the command key */
+    VOICE_CMD_LOAD_AT_START,        /* when the radio starts */
+} voice_cmd_load_t;

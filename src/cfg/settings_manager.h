@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <ft8lib/constants.h>
+#include "../ft8/ft2.h"
 
 #include "../common/math.h"
 #include "../settings_types.h"
@@ -103,6 +104,9 @@ class SettingsManager {
         StorageType::GLOBAL, pending_writes_, &global_params_};
     Parameter<int32_t> p_cat_baud{"cat_baud", 19200, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
+    // Network CAT TX audio: 0 the client's (computer), 1 the radio's mic/line
+    Parameter<int32_t> p_lan_tx_audio{"lan_tx_audio", 0, 0, 1,
+        StorageType::GLOBAL, pending_writes_, &global_params_};
 
     // UI
     Parameter<int32_t> p_auto_level_enabled{"auto_level_enabled", true, 0, 1,
@@ -125,7 +129,7 @@ class SettingsManager {
     Parameter<int32_t> p_show_meter_values{"show_meter_values", false, 0, 1,
         StorageType::GLOBAL, pending_writes_, &global_params_};
     // 1KO125: S-meter calibration offset in dB (display and CAT)
-    Parameter<int32_t> p_s_meter_offset{"s_meter_offset", 0, -30, 30,
+    Parameter<int32_t> p_s_meter_offset{"s_meter_offset", 0, -10, 10,
         StorageType::GLOBAL, pending_writes_, &global_params_};
 
     // VOX
@@ -141,12 +145,16 @@ class SettingsManager {
     // FT8
     Parameter<int32_t> p_ft8_show_all{"ft8_show_all", true, 0, 1,
         StorageType::GLOBAL, pending_writes_, &global_params_};
-    Parameter<int32_t> p_ft8_protocol{"ft8_protocol", FTX_PROTOCOL_FT8, 0, (int32_t)FTX_PROTOCOL_FT8,
+    Parameter<int32_t> p_ft8_protocol{"ft8_protocol", FTX_PROTOCOL_FT8, 0, FTX_PROTOCOL_FT2,
         StorageType::GLOBAL, pending_writes_, &global_params_};
     Parameter<int32_t> p_ft8_auto{"ft8_auto", true, 0, 1,
         StorageType::GLOBAL, pending_writes_, &global_params_};
     Parameter<int32_t> p_ft8_hold_freq{"ft8_hold_freq", true, 0, 1,
         StorageType::GLOBAL, pending_writes_, &global_params_};
+    Parameter<int32_t> p_ft8_psk{"ft8_psk", false, 0, 1,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // who hears you, from PSK Reporter
+    Parameter<int32_t> p_ft8_psk_min{"ft8_psk_min", 15, 5, 60,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // how long their lines stay
     Parameter<int32_t> p_ft8_max_repeats{"ft8_max_repeats", 6, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
 
@@ -272,6 +280,14 @@ class SettingsManager {
         StorageType::GLOBAL, pending_writes_, &global_params_};
     Parameter<int32_t> p_spectrum_height{"spectrum_height", 160, 160, 260,
         StorageType::GLOBAL, pending_writes_, &global_params_};
+    // 3D view: past traces stacked into the distance; its height is a percent
+    // of the screen below the indicators (2D keeps spectrum_height)
+    Parameter<int32_t> p_spectrum_3d{"spectrum_3d", false, 0, 1,
+        StorageType::GLOBAL, pending_writes_, &global_params_};
+    Parameter<int32_t> p_band_plan_region{"band_plan_region", 0, 0, 3,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // 0 Auto (QTH Grid), 1-3 ITU region
+    Parameter<int32_t> p_spectrum_3d_size{"spectrum_3d_size", 50, 35, 55,
+        StorageType::GLOBAL, pending_writes_, &global_params_};
 
     // Waterfall
     Parameter<int32_t> p_waterfall_center_line{"waterfall_center_line", true, 0, 1,
@@ -334,6 +350,17 @@ class SettingsManager {
         StorageType::GLOBAL, pending_writes_, &global_params_};
     Parameter<int32_t> p_voice_espeak_rate{"voice_espeak_rate", 175, 80, 450,
         StorageType::GLOBAL, pending_writes_, &global_params_};
+    /* Spoken commands: the built-in or the hand microphone (the default:
+     * the command key is on it, HMic F2) */
+    Parameter<int32_t> p_voice_cmd_mic{"voice_cmd_mic", VOICE_CMD_MIC_HAND,
+        VOICE_CMD_MIC_BUILTIN, VOICE_CMD_MIC_HAND,
+        StorageType::GLOBAL, pending_writes_, &global_params_};
+    /* When the recogniser loads (about 68 MB, 4 s): at the first press of
+     * the command key (the default: nothing for radios that never use it),
+     * or when the radio starts, so the first command needs no wait. */
+    Parameter<int32_t> p_voice_cmd_load{"voice_cmd_load", VOICE_CMD_LOAD_AT_KEY,
+        VOICE_CMD_LOAD_AT_KEY, VOICE_CMD_LOAD_AT_START,
+        StorageType::GLOBAL, pending_writes_, &global_params_};
 
     // Audio play/record gain (REAL in the DB, no scaling: matches legacy)
     Parameter<float> p_play_gain_db{"play_gain_db_f", 0.0f, {},
@@ -350,6 +377,12 @@ class SettingsManager {
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
     Parameter<int32_t> p_rtty_reverse{"rtty_reverse", false, 0, 1,
         StorageType::GLOBAL, pending_writes_, &global_params_};
+    Parameter<int32_t> p_rtty_squelch{"rtty_squelch", 0, 0, 90,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // 0: open, the receiver as before the squelch
+    Parameter<int32_t> p_rtty_usos{"rtty_usos", 1, 0, 1,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // unshift on space, as fldigi and MMTTY
+    Parameter<int32_t> p_rtty_afc{"rtty_afc", 0, 0, 1,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // keep a decoded signal centred (rtty_afc.h)
 
     // CW beacon period (legacy cw field; CW group lives below)
     Parameter<int32_t> p_cw_encoder_period{"cw_encoder_period", 10, {},
@@ -429,11 +462,33 @@ class SettingsManager {
     Parameter<int32_t> p_winlink_modem{"winlink_modem", 0, 0, 2,
         StorageType::GLOBAL, pending_writes_, &global_params_};
 
+    // JTTY
+    Parameter<int32_t> p_jtty_serial{"jtty_serial", 1, 1, 131071,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // next serial number sent with %E
+    Parameter<int32_t> p_jtty_tx_freq{"jtty_tx_freq", 1500, 200, 2800,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // our audio offset (tone 0), Hz
+
+    // WSPR
+    Parameter<int32_t> p_wspr_net{"wspr_net", false, 0, 1,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // spots to WSPRnet, heard-you from wspr.live
+
     // Station identity
     Parameter<std::string> p_qth{"qth", "", {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
     Parameter<std::string> p_callsign{"callsign", "", {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
+    Parameter<std::string> p_op_name{"op_name", "", {},
+        StorageType::GLOBAL, pending_writes_, {}, &global_params_}; // operator's name, <MYNAME> in the keyboard modes
+    Parameter<std::string> p_op_qth{"op_qth", "", {},
+        StorageType::GLOBAL, pending_writes_, {}, &global_params_}; // operator's town, <MYQTH> (p_qth is the locator)
+
+    // Keyboard modes (PSK31, Olivia, RTTY)
+    Parameter<int32_t> p_digi_text_save{"digi_text_save", 1, 0, 1,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // append sent and received text to /mnt/<mode>_text.txt
+    Parameter<int32_t> p_digi_auto_log{"digi_auto_log", 1, 0, 1,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // log the QSO when the 73 macro goes out
+    Parameter<int32_t> p_digi_serial{"digi_serial", 1, 1, 9999,
+        StorageType::GLOBAL, pending_writes_, &global_params_}; // next contest serial number, <CNTR>
 
     // Network
     Parameter<int32_t> p_wifi_enabled{"wifi_enabled", false, 0, 1,
@@ -455,7 +510,9 @@ class SettingsManager {
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
     Parameter<int32_t> p_press_f1{"press_f1", ACTION_STEP_UP, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
-    Parameter<int32_t> p_press_f2{"press_f2", ACTION_NONE, {},
+    /* HMic F2 press: spoken commands (voice_cmd.c); a message says so
+     * when the recogniser is not installed */
+    Parameter<int32_t> p_press_f2{"press_f2", ACTION_VOICE_CMD, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
     Parameter<int32_t> p_long_f1{"long_f1", ACTION_STEP_DOWN, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};

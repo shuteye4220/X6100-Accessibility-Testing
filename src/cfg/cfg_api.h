@@ -170,6 +170,10 @@ bool cfg_band_load_next_named(bool up, char *name, size_t name_len);
 // Copy active VFO (freq, mode, agc, att, pre) to inactive VFO.
 void cfg_band_vfo_copy(void);
 
+// Load the band that contains freq (Hz), with its saved VFO settings.
+// Returns false when no band contains it.
+bool cfg_band_load_by_freq(uint32_t freq);
+
 // --- Step cycling ---
 // Cycle freq_step through [10, 100, 500, 1000, 5000] Hz. Returns new step.
 int32_t cfg_mode_change_freq_step(bool up);
@@ -192,6 +196,9 @@ typedef struct {
     ParamInt *(*spectrum_peak_speed)(void); /* p_spectrum_peak_speed */
     ParamInt *(*spectrum_filled)(void); /* p_spectrum_filled */
     ParamInt *(*spectrum_height)(void); /* p_spectrum_height */
+    ParamInt *(*spectrum_3d)(void); /* p_spectrum_3d */
+    ParamInt *(*spectrum_3d_size)(void); /* p_spectrum_3d_size */
+    ParamInt *(*band_plan_region)(void); /* p_band_plan_region */
 
     ParamInt *(*waterfall_center_line)(void); /* p_waterfall_center_line */
 
@@ -241,6 +248,8 @@ typedef struct {
     ParamInt *(*espeak_voice)(void); /* p_voice_espeak_voice */
     ParamInt *(*espeak_person)(void); /* p_voice_espeak_person */
     ParamInt *(*espeak_rate)(void); /* p_voice_espeak_rate */
+    ParamInt *(*cmd_mic)(void); /* p_voice_cmd_mic */
+    ParamInt *(*cmd_load)(void); /* p_voice_cmd_load */
 } cfg_voice_refs_t;
 
 typedef struct {
@@ -253,6 +262,9 @@ typedef struct {
     ParamInt *(*shift)(void); /* p_rtty_shift */
     ParamInt *(*rate)(void); /* p_rtty_rate */
     ParamInt *(*reverse)(void); /* p_rtty_reverse */
+    ParamInt *(*squelch)(void); /* p_rtty_squelch */
+    ParamInt *(*usos)(void); /* p_rtty_usos */
+    ParamInt *(*afc)(void); /* p_rtty_afc */
 } cfg_rtty_refs_t;
 
 typedef struct {
@@ -316,6 +328,15 @@ typedef struct {
 } cfg_winlink_refs_t;
 
 typedef struct {
+    ParamInt *(*serial)(void); /* p_jtty_serial */
+    ParamInt *(*tx_freq)(void); /* p_jtty_tx_freq */
+} cfg_jtty_refs_t;
+
+typedef struct {
+    ParamInt *(*net)(void); /* p_wspr_net */
+} cfg_wspr_refs_t;
+
+typedef struct {
     ParamText *(*bind)(void); /* p_encoder_bind */
 } cfg_encoder_refs_t;
 
@@ -331,6 +352,8 @@ typedef struct {
     ParamInt *(*protocol)(void); /* p_ft8_protocol */
     ParamInt *(*auto_mode)(void); /* p_ft8_auto */
     ParamInt *(*hold_freq)(void); /* p_ft8_hold_freq */
+    ParamInt *(*psk)(void); /* p_ft8_psk */
+    ParamInt *(*psk_min)(void); /* p_ft8_psk_min */
     ParamInt *(*max_repeats)(void); /* p_ft8_max_repeats */
     ParamInt *(*tx_freq)(void); /* p_ft8_tx_freq */
     ParamFloat *(*output_gain_offset)(void); /* p_ft8_output_gain_offset */
@@ -453,9 +476,15 @@ typedef struct {
     ParamInt *(*ant_id)(void); /* p_ant_id */
     ParamInt *(*atu_enabled)(void); /* p_atu_enabled */
     ParamInt *(*cat_baud)(void); /* p_cat_baud */
+    ParamInt *(*lan_tx_audio)(void); /* p_lan_tx_audio: 0 computer, 1 radio mic */
 
     ParamText *(*qth)(void); /* p_qth */
     ParamText *(*callsign)(void); /* p_callsign */
+    ParamText *(*op_name)(void); /* p_op_name */
+    ParamText *(*op_qth)(void); /* p_op_qth */
+    ParamInt *(*digi_text_save)(void); /* p_digi_text_save */
+    ParamInt *(*digi_auto_log)(void); /* p_digi_auto_log */
+    ParamInt *(*digi_serial)(void); /* p_digi_serial */
 
 
     cfg_ui_refs_t ui;
@@ -480,6 +509,8 @@ typedef struct {
     cfg_radio_refs_t radio;
     cfg_js8_refs_t js8;
     cfg_winlink_refs_t winlink;
+    cfg_jtty_refs_t jtty;
+    cfg_wspr_refs_t wspr;
 } cfg_refs_t;
 
 extern const cfg_refs_t cfg;

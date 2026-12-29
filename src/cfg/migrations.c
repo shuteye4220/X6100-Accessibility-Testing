@@ -126,6 +126,68 @@ static int _4_convert_scaled_params_to_real() {
     return 0;
 }
 
+/* FT2 dial frequencies (IU8LMC's Decodium list, mode 3 = USB-D). For new
+   and existing databases alike: the seed database starts at version 1.
+   80 m and 40 m are corrected by migration 6. */
+static int _5_add_ft2_frequencies() {
+    sqlite3 *db = cfg_db_get();
+    int rc;
+    char *query;
+    rc = asprintf(&query,
+        "INSERT OR IGNORE INTO digital_modes(label, freq, mode, type) VALUES "
+        "('FT2 160m', 1843000, 3, %u), ('FT2 80m', 3568000, 3, %u), "
+        "('FT2 60m', 5360000, 3, %u), ('FT2 40m', 7062000, 3, %u), "
+        "('FT2 30m', 10144000, 3, %u), ('FT2 20m', 14084000, 3, %u), "
+        "('FT2 17m', 18108000, 3, %u), ('FT2 15m', 21144000, 3, %u), "
+        "('FT2 12m', 24923000, 3, %u), ('FT2 10m', 28184000, 3, %u), "
+        "('FT2 6m', 50316000, 3, %u)",
+        CFG_DIG_TYPE_FT2, CFG_DIG_TYPE_FT2, CFG_DIG_TYPE_FT2, CFG_DIG_TYPE_FT2,
+        CFG_DIG_TYPE_FT2, CFG_DIG_TYPE_FT2, CFG_DIG_TYPE_FT2, CFG_DIG_TYPE_FT2,
+        CFG_DIG_TYPE_FT2, CFG_DIG_TYPE_FT2, CFG_DIG_TYPE_FT2
+    );
+    if (rc == -1) {
+        printf("Cannot allocate SQL query\n");
+        return 1;
+    }
+    rc = sqlite3_exec(db, query, NULL, NULL, NULL);
+    free(query);
+    if (rc != SQLITE_OK) {
+        printf("Cannot add FT2 frequencies: %s\n", sqlite3_errmsg(db));
+        return 1;
+    }
+    return 0;
+}
+
+/* FT2 on 80 m and 40 m where the stations are: 3578 kHz (3568 was a typo;
+   Decodium, WSJT-X Improved and the first testers all use 3578) and
+   7052 kHz (WSJT-X Improved and the activity on the air; 7062 is in the
+   phone part of the band in Region 1). Only a row that still has the old
+   frequency moves; OR IGNORE keeps one the user already has on the new
+   frequency, rather than failing the migration. */
+static int _6_fix_ft2_frequencies() {
+    sqlite3 *db = cfg_db_get();
+    int rc;
+    char *query;
+    rc = asprintf(&query,
+        "UPDATE OR IGNORE digital_modes SET freq = 3578000 "
+            "WHERE type = %u AND freq = 3568000;"
+        "UPDATE OR IGNORE digital_modes SET freq = 7052000 "
+            "WHERE type = %u AND freq = 7062000;",
+        CFG_DIG_TYPE_FT2, CFG_DIG_TYPE_FT2
+    );
+    if (rc == -1) {
+        printf("Cannot allocate SQL query\n");
+        return 1;
+    }
+    rc = sqlite3_exec(db, query, NULL, NULL, NULL);
+    free(query);
+    if (rc != SQLITE_OK) {
+        printf("Cannot fix FT2 frequencies: %s\n", sqlite3_errmsg(db));
+        return 1;
+    }
+    return 0;
+}
+
 /* Migrations array */
 static int (*migrations[])() = {
     _0_init_migrations,
@@ -133,6 +195,8 @@ static int (*migrations[])() = {
     _2_update_atu_freq,
     _3_update_spectrum_peak_hold,
     _4_convert_scaled_params_to_real,
+    _5_add_ft2_frequencies,
+    _6_fix_ft2_frequencies,
 };
 
 int migrations_apply(void) {

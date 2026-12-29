@@ -1,6 +1,6 @@
 /*
  *  SPDX-License-Identifier: LGPL-2.1-or-later
- *  Copyright (c) 2026 Krzysztof Myszkowski SP2KMO
+ *  Copyright (c) 2026 Kris SP2KMO
  *  Part of OpenX6100 (github.com/OpenX6100)
  *
  * bt_audio.h - Bluetooth headset audio: listening and PTT.
@@ -72,6 +72,10 @@ void bt_audio_request(bool on);
 
 bt_audio_state_t bt_audio_state(void);
 
+/* The same without starting the audio worker (the status bar asks every
+ * second): BT_AUDIO_OFF until the Bluetooth window started it. */
+bt_audio_state_t bt_audio_state_if_started(void);
+
 /* Sink the loopback feeds, "" when none was found. */
 const char *bt_audio_sink(void);
 
@@ -120,6 +124,17 @@ void bt_audio_playback_end(void);
  * (empty if none), whether listening is on or not. Runs pactl, so it
  * blocks for a moment: not for the LVGL thread. */
 void bt_audio_find_sink(char *out, size_t out_sz);
+
+/* Spoken commands (OpenVoiceCommand) from the headset microphone, while
+ * listening plays into connected headphones. Puts the card in HFP if it
+ * isn't (one to two seconds), mutes the listening loopback and copies
+ * the microphone source name into `src`. Blocks for up to a few seconds: not on the LVGL
+ * thread. False when not listening, during PTT or without a microphone.
+ * After true, bt_audio_mic_end() when done: if it was this that switched
+ * the card to HFP, it goes back to A2DP (a second or two), unless PTT has
+ * been keyed meanwhile. */
+bool bt_audio_mic_begin(char *src, size_t src_sz);
+void bt_audio_mic_end(void);
 
 #ifdef __cplusplus
 }

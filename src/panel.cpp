@@ -71,8 +71,25 @@ static void panel_update_text_cb(const char *text) {
     if (!buf_write) {
         return;
     }
+    /* Room for the text (and a line break before it): the oldest lines go
+     * first. stpcpy() wrote past the 1 KB buffer when a long TX echo came
+     * on top of a full panel. */
+    size_t need = strlen(text) + 2;
+    if (need >= sizeof(buf)) {
+        return;
+    }
+    while ((size_t)(buf_write - buf) + need >= sizeof(buf)) {
+        char *nl = strchr(buf, '\n');
+
+        if (!nl) {
+            buf[0] = '\0';
+            buf_write = buf;
+            break;
+        }
+        memmove(buf, nl + 1, strlen(nl + 1) + 1);
+        buf_write = buf + strlen(buf);
+    }
     old_write = buf_write;
-    // TODO: check len of text is not exceed width
     buf_write = stpcpy(buf_write, text);
     const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
     if (buf_write - buf >= 2) {
@@ -80,14 +97,26 @@ static void panel_update_text_cb(const char *text) {
         if (strcmp(buf_write - 2, "\n\n") == 0) {
             *buf_write-- = '\0';
         } else {
-            lv_txt_get_size(&text_size, buf, font, 0, 0, LV_COORD_MAX, 0);
+            /* The line being written decides where it wraps, not the
+             * widest line in the panel: with a TX echo wider than the
+             * panel above it, every received character went on a line of
+             * its own. */
+            const char *line = strrchr(buf, '\n');
+
+            line = line ? line + 1 : buf;
+            lv_txt_get_size(&text_size, line, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_RECOLOR);
             if (text_size.x > (lv_obj_get_width(obj) - 20)) {
                 *old_write = '\n';
                 buf_write = stpcpy(old_write + 1, text);
             }
         }
     }
-    truncate();
+    /* truncate() cuts one line per call: a multi-line echo adds several */
+    size_t len;
+    do {
+        len = strlen(buf);
+        truncate();
+    } while (strlen(buf) != len);
     lv_label_set_text_static(obj, buf);
 
     /* The CW decoder writes here in CW modes, RTTY otherwise. */
@@ -122,6 +151,10 @@ static void text_size_cb(Subject *subj, void *user_data) {
 lv_obj_t * panel_init(lv_obj_t *parent) {
     obj = lv_label_create(parent);
 
+    /* Recolor markup lets transmitted text be shown in its own colour.
+     * Received text is escaped before it reaches the buffer, so a '#'
+     * off the air cannot be mistaken for a markup tag. */
+    lv_label_set_recolor(obj, true);
     lv_label_set_text_static(obj, buf);
 
     lv_obj_add_style(obj, &style.panels.base, 0);
@@ -156,8 +189,103 @@ void panel_set_height(lv_coord_t h) {
     truncate();
 }
 
+/* '#' starts a recolor tag in LVGL, so anything arriving off the air has
+ * to be doubled or a stray '#' would swallow the rest of the line. */
+static size_t escape_hash(const char *in, char *out, size_t out_sz) {
+    size_t o = 0;
+
+    for (const char *p = in; *p && o + 2 < out_sz; p++) {
+        if (*p == '#') {
+            out[o++] = '#';
+        }
+        out[o++] = *p;
+    }
+    out[o] = '\0';
+    return o;
+}
+
 void panel_add_text(const char * text) {
-    scheduler_put((void(*)(void*))panel_update_text_cb, (void*)text, strlen(text) + 1);
+    char   esc[256];
+    size_t n = escape_hash(text, esc, sizeof(esc));
+
+    scheduler_put((void(*)(void*))panel_update_text_cb, (void*)esc, n + 1);
+}
+
+/* One finished echo line, in its colour; false when out[] is full (the
+ * rest of the echo is left out rather than cut inside a colour tag). */
+static bool echo_line(char *out, size_t size, const char *line) {
+    size_t o = strlen(out);
+    int    n = line[0] ? snprintf(out + o, size - o, "#F5C400 %s#\n", line) : snprintf(out + o, size - o, "\n");
+
+    if (n < 0 || (size_t)n >= size - o) {
+        out[o] = '\0';
+        return false;
+    }
+    return true;
+}
+
+/* LVGL thread: the sent text on lines of its own, each in its own colour
+ * (LVGL starts every line uncoloured, so a long line wrapped by the label
+ * lost its colour), broken between words where the panel ends and where
+ * the text itself has a line break (a multi-line macro). As RTTY sends it:
+ * '\n' is a line break (a blank line kept), '\r' is not sent at all. */
+static void panel_tx_text_cb(const char *esc) {
+    const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
+    lv_coord_t       width = lv_obj_get_width(obj) - 20;
+    char             out[1000] = "\n";     /* under panel_update_text_cb()'s 1 KB */
+    char             line[256] = "";
+    char             text[256];
+    const char      *p = text;
+    bool             room = true;
+    size_t           t = 0;
+
+    /* '\r' out first: RTTY doesn't send it, so "CQ\rDE" goes out "CQDE" */
+    for (const char *q = esc; *q && t + 1 < sizeof(text); q++) {
+        if (*q != '\r') {
+            text[t++] = *q;
+        }
+    }
+    text[t] = '\0';
+
+    while (*p && room) {
+        if (*p == '\n') {
+            room = echo_line(out, sizeof(out), line);
+            line[0] = '\0';
+            p++;
+            continue;
+        }
+        const char *end = strpbrk(p, " \n");
+        size_t      wl = end ? (size_t)(end - p) : strlen(p);
+        char        trial[256];
+        lv_point_t  sz;
+
+        if (wl > 0) {
+            snprintf(trial, sizeof(trial), "%s%s%.*s", line, line[0] ? " " : "", (int)wl, p);
+            lv_txt_get_size(&sz, trial, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_RECOLOR);
+            if (sz.x > width && line[0]) {
+                room = echo_line(out, sizeof(out), line);
+                snprintf(line, sizeof(line), "%.*s", (int)wl, p);
+            } else {
+                snprintf(line, sizeof(line), "%s", trial);
+            }
+        }
+        p += wl;
+        while (*p == ' ') {
+            p++;
+        }
+    }
+    if (room && line[0]) {
+        echo_line(out, sizeof(out), line);
+    }
+    panel_update_text_cb(out);
+}
+
+void panel_add_tx_text(const char * text) {
+    char esc[256];
+    size_t n = escape_hash(text, esc, sizeof(esc));
+
+    /* Own lines, own colour: sent text reads clearly against received. */
+    scheduler_put((void(*)(void*))panel_tx_text_cb, (void*)esc, n + 1);
 }
 
 void panel_set_info(const char *text) {

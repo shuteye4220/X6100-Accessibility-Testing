@@ -1,6 +1,6 @@
 /*
  *  SPDX-License-Identifier: LGPL-2.1-or-later
- *  Copyright (c) 2026 Krzysztof Myszkowski SP2KMO
+ *  Copyright (c) 2026 Kris SP2KMO
  *  Part of OpenX6100 (github.com/OpenX6100)
  *
  * bt_ctl.c - power and discoverability for the built-in Bluetooth adapter.
@@ -350,6 +350,16 @@ void bt_ctl_request(bool on)
     S.pending = true;
     pthread_cond_signal(&S.cond);
     pthread_mutex_unlock(&S.lock);
+}
+
+bt_ctl_state_t bt_ctl_state_if_started(void)
+{
+    bool started;
+
+    pthread_mutex_lock(&S.lock);
+    started = S.thread_valid;
+    pthread_mutex_unlock(&S.lock);
+    return started ? bt_ctl_state() : BT_CTL_OFF;
 }
 
 bt_ctl_state_t bt_ctl_state(void)

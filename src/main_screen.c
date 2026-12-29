@@ -25,11 +25,14 @@
 #include "meter.h"
 #include "band_info.h"
 #include "tx_info.h"
+#include "radio_busy.h"
 #include "mfk.h"
 #include "vol.h"
 #include "main.h"
 #include "panel.h"
 #include "rtty.h"
+#include "rtty_tx.h"
+#include "rtty_buttons.h"
 #include "screenshot.h"
 #include "keyboard.h"
 #include "dialog.h"
@@ -50,20 +53,31 @@
 #include "dialog_bt.h"
 /* The apps on their way in: each one's include below its name */
 /* WSPR */
+#include "dialog_wspr.h"
 /* JS8 */
 #include "dialog_js8.h"
 /* PSK31 */
+#include "dialog_psk.h"
 /* Olivia */
+#include "dialog_olivia.h"
 /* WeFax */
 #include "dialog_wefax.h"
+/* NavTex */
+#include "dialog_navtex.h"
 /* SSTV */
 #include "dialog_sstv.h"
+/* Winlink */
 #include "dialog_winlink.h"
+/* JTTY */
+#include "dialog_jtty.h"
+/* DSC */
+#include "dialog_dsc.h"
 #include "display.h"
 #include "buttons.h"
 #include "recorder.h"
 #include "voice.h"
 #include "pubsub_ids.h"
+#include "cat/lan/cat_lan.h"
 #include "cfg/cfg_api.h"
 #include "cfg/memory.h"
 #include "knobs.h"
@@ -73,6 +87,9 @@
 #include "voice_decoder.h"
 #include "ft8_ui/table_view.h"
 #include "diag_log.h"
+#include "band_bar.h"
+#include "band_plan.h"
+#include "voice_cmd.h"
 
 #include <unistd.h>
 #include <stdint.h>
@@ -121,10 +138,12 @@ static void keypad_vm(const event_keypad_t *kp);
 
 static void on_fg_freq_change(Subject *subj, void *user_data);
 static void update_freq_boundaries(Subject *subj, void *user_data);
+static void on_band_plan_change(Subject *subj, void *user_data);
 static void update_zoom_on_if_shift_change(Subject *subj, void *user_data);
 
 static void apply_main_layout(void);
 static void on_spectrum_height_change(Subject *subj, void *user_data);
+static lv_coord_t main_spectrum_height(void);
 
 static void lock_freq_cb(void * s, lv_msg_t * msg);
 static void on_dialog_start_cb(void *s, lv_msg_t *m);
@@ -215,7 +234,11 @@ static void say_here() {
 static void apps_disable() {
     dialog_destruct();
 
+    rtty_tx_stop_wait();                /* unkeyed before the next app retunes */
+    rtty_tx_close_input();
+    rtty_sql_timer_stop();
     rtty_set_state(RTTY_OFF);
+    spectrum_refresh_overlay();     /* RTTY markers off */
     panel_update_visibility(false);
 }
 
@@ -234,9 +257,13 @@ void main_screen_start_app(press_action_t app_action) {
 
     switch (app_action) {
         case ACTION_APP_RTTY:
+            rtty_macros_load();
+            rtty_refresh_macro_labels();
             buttons_load_page(&buttons_page_rtty);
             rtty_set_state(RTTY_RX);
+            spectrum_refresh_overlay();     /* RTTY markers on */
             panel_update_visibility(true);
+            rtty_sql_timer_start();
             buttons_say_window("Teletype window");
             break;
 
@@ -285,6 +312,11 @@ void main_screen_start_app(press_action_t app_action) {
 
         /* The apps on their way in: each one's case below its name */
         /* WSPR */
+        case ACTION_APP_WSPR:
+            dialog_construct(dialog_wspr, obj);
+            voice_say_text_fmt("WSPR window");
+            break;
+
         /* JS8 */
         case ACTION_APP_JS8:
             // The window says itself, with its frequency (dialog_js8.c).
@@ -292,17 +324,45 @@ void main_screen_start_app(press_action_t app_action) {
             break;
 
         /* PSK31 */
+        case ACTION_APP_PSK:
+            dialog_construct(dialog_psk, obj);
+            voice_say_text_fmt("PSK31 window");
+            break;
+
         /* Olivia */
+        case ACTION_APP_OLIVIA:
+            dialog_construct(dialog_olivia, obj);
+            voice_say_text_fmt("Olivia window");
+            break;
+
         /* WeFax */
         case ACTION_APP_WEFAX:
             dialog_construct(dialog_wefax, obj);
             buttons_say_window("WeFax window");
             break;
 
+        /* NavTex */
+        case ACTION_APP_NAVTEX:
+            dialog_construct(dialog_navtex, obj);
+            voice_say_text_fmt("NAVTEX window");
+            break;
+
         /* SSTV */
         case ACTION_APP_SSTV:
             dialog_construct(dialog_sstv, obj);
             buttons_say_window("SSTV window");
+            break;
+
+        /* JTTY */
+        case ACTION_APP_JTTY:
+            dialog_construct(dialog_jtty, obj);
+            voice_say_text_fmt("JTTY window");
+            break;
+
+        /* DSC */
+        case ACTION_APP_DSC:
+            dialog_construct(dialog_dsc, obj);
+            voice_say_text_fmt("DSC window");
             break;
 
         default:
@@ -391,6 +451,10 @@ void main_screen_action(press_action_t action) {
             voice_say_text_fmt("Noise reduction %s", b ? "on" : "off");
             break;
 
+        case ACTION_VOICE_CMD:
+            voice_cmd_action();
+            break;
+
         case ACTION_NB_TOGGLE:
             b = param_i_get(cfg.dsp.nb());
             b = !b;
@@ -409,14 +473,23 @@ void main_screen_action(press_action_t action) {
         case ACTION_APP_BT:
         case ACTION_APP_WINLINK:
         /* WSPR */
+        case ACTION_APP_WSPR:
         /* JS8 */
         case ACTION_APP_JS8:
         /* PSK31 */
+        case ACTION_APP_PSK:
         /* Olivia */
+        case ACTION_APP_OLIVIA:
         /* WeFax */
         case ACTION_APP_WEFAX:
+        /* NavTex */
+        case ACTION_APP_NAVTEX:
         /* SSTV */
         case ACTION_APP_SSTV:
+        /* JTTY */
+        case ACTION_APP_JTTY:
+        /* DSC */
+        case ACTION_APP_DSC:
             main_screen_start_app(action);
             break;
 
@@ -796,6 +869,7 @@ static void keypad_lock(const event_keypad_t *kp) {
 static void keypad_ptt(const event_keypad_t *kp) {
     switch (kp->state) {
         case KEYPAD_PRESS:
+            cat_lan_local_ptt();    /* the operator takes over from a network TX */
             diag_set_source("front PTT key");
             radio_set_ptt(true);
             diag_set_source("UI");
@@ -994,8 +1068,8 @@ static void main_screen_hkey_cb(lv_event_t * e) {
         case HKEY_UP:
             if (hkey->state == HKEY_RELEASE) {
                 if (!lm_get_freq()) {
-                    if (dialog_wefax_mic_step(-1)) {
-                        /* WeFax open: previous station in its list */
+                    if (dialog_mic_step(-1)) {
+                        /* an app with a list open (WeFax, NavTex, DSC): its previous row */
                     } else if (dialog_channels_recall_relative(-1)) {
                         msg_update_text_fmt("%s", dialog_channels_last_recalled_name());
                     } else if (dialog_channels_empty()) {
@@ -1013,8 +1087,8 @@ static void main_screen_hkey_cb(lv_event_t * e) {
         case HKEY_DOWN:
             if (hkey->state == HKEY_RELEASE) {
                 if (!lm_get_freq()) {
-                    if (dialog_wefax_mic_step(+1)) {
-                        /* WeFax open: next station in its list */
+                    if (dialog_mic_step(+1)) {
+                        /* an app with a list open (WeFax, NavTex, DSC): its next row */
                     } else if (dialog_channels_recall_relative(+1)) {
                         msg_update_text_fmt("%s", dialog_channels_last_recalled_name());
                     } else if (dialog_channels_empty()) {
@@ -1030,12 +1104,14 @@ static void main_screen_hkey_cb(lv_event_t * e) {
             break;
 
         case HKEY_VM:
-            /* WeFax open: its stations list; otherwise open/close CHANNELS,
+            /* An app with a list open (WeFax, NavTex, DSC): its list (vm_toggle_cb
+             * in its dialog_t); otherwise open/close CHANNELS,
              * also on top of another dialog (an overlay, see
              * dialog_channels.c). CHANNELS already open over WeFax is still
              * closed by V/M. As in Hany's 1KO125 firmware (#311). */
             if (hkey->state == HKEY_RELEASE) {
-                if (dialog_channels_is_open() || !dialog_wefax_vm_toggle()) {
+                if (dialog_channels_is_open() ||
+                    !dialog_vm_toggle()) {
                     dialog_channels_toggle(obj, dialog_running);
                 }
             }
@@ -1245,6 +1321,10 @@ static void spectrum_key_cb(lv_event_t * e) {
 
         case LV_KEY_ESC:
             // VOL press also
+            if (rtty_tx_is_on()) {
+                rtty_buttons_stop();    /* as JS8: the RFG knob stops TX */
+                break;
+            }
             if (!dialog_running) {
                 switch (vol->state) {
                     case VOL_STATE_EDIT:
@@ -1339,7 +1419,7 @@ void main_screen_set_freq(uint64_t freq) {
 
 lv_obj_t * main_screen(lv_obj_t *overlay_scr) {
     uint16_t y = 0;
-    uint16_t spectrum_height = (uint16_t)param_i_get(cfg.ui.spectrum_height());
+    uint16_t spectrum_height = (uint16_t)main_spectrum_height();
 
     obj = overlay_scr;
 
@@ -1384,6 +1464,9 @@ lv_obj_t * main_screen(lv_obj_t *overlay_scr) {
     lv_obj_align(f, LV_ALIGN_TOP_RIGHT, -5, TOP_BLOCK_SMALL_HEIGHT + 10);
     freq_bounds[1] = f;
 
+    /* The band bar under the 3D view (shown by apply_main_layout()) */
+    band_bar_create(obj, spectrum);
+
     /* Waterfall */
     waterfall = waterfall_init(overlay_scr, y, SCREEN_HEIGHT - y);
 
@@ -1408,6 +1491,7 @@ lv_obj_t * main_screen(lv_obj_t *overlay_scr) {
 
     meter = meter_init(top_container);
     tx_info = tx_info_init(top_container);
+    radio_busy_init();                  /* CAT 7E 05 */
     freq_info_init(top_container);
     clock_init(top_container);
 
@@ -1434,15 +1518,37 @@ lv_obj_t * main_screen(lv_obj_t *overlay_scr) {
     subject_subscribe_delayed((Subject*)cfg.mode.zoom(), update_zoom_on_if_shift_change, NULL);
 
     subject_subscribe_delayed_and_notify((Subject*)cfg.ui.spectrum_height(), on_spectrum_height_change, NULL);
+    subject_subscribe_delayed((Subject*)cfg.ui.spectrum_3d(), on_spectrum_height_change, NULL);
+    subject_subscribe_delayed((Subject*)cfg.ui.spectrum_3d_size(), on_spectrum_height_change, NULL);
+    subject_subscribe_delayed((Subject*)cfg.ui.band_plan_region(), on_band_plan_change, NULL);
+    subject_subscribe_delayed((Subject*)cfg.qth(), on_band_plan_change, NULL);     /* Auto: the locator's region */
+    subject_subscribe_delayed((Subject*)cfg.rit(), update_freq_boundaries, NULL);
 
     return obj;
 }
 
-static void apply_main_layout(void) {
-    lv_coord_t h = (lv_coord_t)param_i_get(cfg.ui.spectrum_height());
-    lv_coord_t y = INDICATORS_HEIGHT;
+/* 2D: the Spectrum height setting; 3D: its own size, a percent of the screen
+ * below the indicators. */
+static lv_coord_t main_spectrum_height(void) {
+    if (param_i_get(cfg.ui.spectrum_3d())) {
+        return (SCREEN_HEIGHT - INDICATORS_HEIGHT) * param_i_get(cfg.ui.spectrum_3d_size()) / 100;
+    }
+    return (lv_coord_t)param_i_get(cfg.ui.spectrum_height());
+}
 
-    spectrum_set_geometry(y, h);
+static void apply_main_layout(void) {
+    lv_coord_t h = main_spectrum_height();
+    lv_coord_t y = INDICATORS_HEIGHT;
+    bool       is_3d = param_i_get(cfg.ui.spectrum_3d());
+
+    /* 3D: the band bar takes its height from the 3D view, so the waterfall
+     * stays as big as without it; it replaces the corner frequencies
+     * (transparent rather than hidden: rx_cb/tx_cb hide and show the
+     * left one). */
+    spectrum_set_geometry(y, is_3d ? h - BAND_BAR_HEIGHT : h);
+    band_bar_set_geometry(y + h - BAND_BAR_HEIGHT, is_3d);
+    lv_obj_set_style_opa(freq_bounds[0], is_3d ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(freq_bounds[1], is_3d ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
     y += h;
 
     lv_coord_t wf_h = SCREEN_HEIGHT - y;
@@ -1457,7 +1563,19 @@ static void apply_main_layout(void) {
 }
 
 static void on_spectrum_height_change(Subject *subj, void *user_data) {
+    static int was_3d = -1;     /* -1: not set yet (start-up shows no hint) */
+    int        is_3d  = param_i_get(cfg.ui.spectrum_3d()) != 0;
+
     apply_main_layout();
+    if (was_3d == 0 && is_3d) {
+        /* the band bar's colours, once, on the message line: no legend */
+        msg_update_text_fmt("Band plan, Region %i: blue CW, green digital, amber phone", band_plan_region());
+    }
+    was_3d = is_3d;
+}
+
+static void on_band_plan_change(Subject *subj, void *user_data) {
+    band_bar_refresh();
 }
 
 static void on_fg_freq_change(Subject *subj, void *user_data) {
@@ -1478,6 +1596,8 @@ static void on_fg_freq_change(Subject *subj, void *user_data) {
 
 static void update_freq_boundaries(Subject *subj, void *user_data) {
     int32_t f = subject_i_get(radio_fg_freq_subj) - param_i_get(cfg.band.if_shift());
+    /* the spectrum is centred with the RIT too (spectrum_compute_offset) */
+    int32_t f_spec = f + param_i_get(cfg.rit());
 
     uint16_t mhz, khz, hz;
 
@@ -1489,6 +1609,8 @@ static void update_freq_boundaries(Subject *subj, void *user_data) {
 
     split_freq(f + half_width, &mhz, &khz, &hz);
     lv_label_set_text_fmt(freq_bounds[1], "%i.%03i", mhz, khz);
+    band_bar_set_range(f_spec - (int32_t)half_width, f_spec + (int32_t)half_width);
+    band_bar_set_dial(subject_i_get(radio_fg_freq_subj));
 }
 
 static void update_zoom_on_if_shift_change(Subject *subj, void *user_data) {
