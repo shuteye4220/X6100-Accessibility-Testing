@@ -444,7 +444,8 @@ class SettingsManager {
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
     Parameter<int32_t> p_long_app{"long_app", ACTION_APP_RECORDER, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
-    Parameter<int32_t> p_long_key{"long_key", ACTION_NONE, {},
+    // KEY's long press was free: Speak status, so it works out of the box.
+    Parameter<int32_t> p_long_key{"long_key", ACTION_VOICE_STATUS, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
     Parameter<int32_t> p_long_msg{"long_msg", ACTION_RECORDER, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};

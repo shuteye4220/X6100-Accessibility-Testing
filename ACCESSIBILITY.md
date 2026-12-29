@@ -21,7 +21,7 @@ Menus and settings are otherwise navigated with the same knob used for everythin
 
 ## Readouts on demand
 
-These can be put on any long-press key (GEN, APP, KEY, MSG, DFN, DFL) or hand-mic F1/F2 key, in Settings > Interface. They speak even with Voice mode off, since they were asked for.
+These can be put on any long-press key (GEN, APP, KEY, MSG, DFN, DFL) or hand-mic F1/F2 key, in Settings > Interface. They speak even with Voice mode off, since they were asked for. Out of the box, a long press of KEY is Speak status.
 
 - **Speak status**: VFO, band, frequency, mode, filter width, power, and split or frequency lock when on; then the indicator row - AGC, and preamp, attenuator, NR, NB, notch, tuner, RIT/XIT with offsets and Wi-Fi when on - and the other VFO's frequency. ("Radio ready" at start-up says only the first part.)
 - **Speak meters**: S-meter; in CW with CW peak on, how far the received tone is from your key tone ("50 hertz above your tone"); and the power, SWR and ALC of your last transmission.
