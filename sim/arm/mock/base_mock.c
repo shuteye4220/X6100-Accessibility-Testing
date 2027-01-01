@@ -19,8 +19,9 @@
  *
  *  The digital traffic repeats every minute: FT8, FT4, FT2 and JS8
  *  stations working each other, an RTTY CQ (see the scripts below), and
- *  PSK31, Olivia and JTTY QSOs, WSPR (every two minutes), a NAVTEX
- *  forecast and a DSC call (digi_traffic.h).
+ *  PSK31, Olivia and JTTY QSOs, WSPR and FST4W (every two minutes), a
+ *  NAVTEX forecast, a DSC call, an SSTV picture, and a WeFax chart every
+ *  two minutes (digi_traffic.h).
  *
  *  It also makes the receiver audio the BASE would send to the codec,
  *  demodulated from the same signals for the mode, filter and RF gain set:
@@ -282,7 +283,7 @@ static sim_signal_t signals[] = {
     { 14025500, SIG_CW, 30, "CQ CQ DE VE3SIM VE3SIM K", 2 },
     { 14031200, SIG_CW, 18, "TEST DE K1SIM K1SIM", 3 },
     { 14205000, SIG_SSB, 32, NULL, 4 },
-    { 14230000, SIG_SSB, 24, NULL, 5 },
+    { 14250000, SIG_SSB, 24, NULL, 5 },
     { 14100000, SIG_CARRIER, 14, NULL, 6 },   /* NCDXF beacon slot */
     { 14080000, SIG_FT4, 20, NULL, 24 },
     { 14078000, SIG_JS8, 20, NULL, 25 },
@@ -318,6 +319,14 @@ static sim_signal_t signals[] = {
     { 21025000, SIG_CW, 20, "CQ CQ DE VE7SIM K", 19 },
     { 28400000, SIG_SSB, 20, NULL, 20 },
     { .freq = 21090000, .type = SIG_DIGI, .level_db = 18, .seed = 40, .digi = DIGI_CH_JTTY },
+    /* SSTV: a Robot 36 picture every minute, on the calling frequencies (USB) */
+    { .freq = 14230000, .type = SIG_DIGI, .level_db = 24, .seed = 46, .digi = DIGI_CH_SSTV },
+    { .freq = 21340000, .type = SIG_DIGI, .level_db = 20, .seed = 47, .digi = DIGI_CH_SSTV },
+    { .freq = 28680000, .type = SIG_DIGI, .level_db = 18, .seed = 48, .digi = DIGI_CH_SSTV },
+    /* WeFax: a test chart every two minutes, from "NMF Boston" on 9110.0
+     * and "DDK3 Hamburg" on 7880.0 kHz (dial 1.5 kHz below, USB, as the app) */
+    { .freq = 9108500, .type = SIG_DIGI, .level_db = 26, .seed = 49, .digi = DIGI_CH_WEFAX },
+    { .freq = 7878500, .type = SIG_DIGI, .level_db = 24, .seed = 50, .digi = DIGI_CH_WEFAX },
     { .freq = 10138700, .type = SIG_DIGI, .level_db = 18, .seed = 41, .digi = DIGI_CH_WSPR },
     /* NAVTEX (518 and 4209.5 kHz) and DSC (8414.5 and 2187.5 kHz): the
      * dial 1 kHz below, USB, as their apps tune */

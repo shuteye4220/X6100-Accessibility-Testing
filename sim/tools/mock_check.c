@@ -26,6 +26,10 @@
 #include "olivia_rx.h"
 #include "psk_rx.h"
 #include "psk_tx.h"
+#include "fst4w_decode.h"
+#include "sstv/decoder.h"
+#include "sstv/vis.h"
+#include "wefax/decoder.h"
 #include "wspr_demod.h"
 
 #include <math.h>
@@ -151,6 +155,17 @@ static void wspr_cb(const wspr_candidate_t *c, const char *call, const char *loc
     (void)u;
     printf("%s %s %d|", call, loc, dbm);
 }
+static void fst4w_cb(const fst4w_spot_t *sp, void *ctx) {
+    (void)ctx;
+    printf("FST4W %s %s %d|", sp->call, sp->grid, sp->dbm);
+}
+static int  fax_rows, fax_dark;
+static void fax_cb(const uint8_t *row, unsigned w, unsigned nr, void *u) {
+    (void)nr;
+    (void)u;
+    fax_rows++;
+    for (unsigned i = 0; i < w; i++) fax_dark += row[i] < 128;
+}
 static void dsc_cb(const dsc_message_t *m, void *u) {
     (void)u;
     for (int i = 0; i < m->n; i++) printf("%d ", m->sym[i]);
@@ -159,7 +174,7 @@ static void dsc_cb(const dsc_message_t *m, void *u) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: mock_check psk|olivia|jtty|wspr|navtex|dsc\n");
+        fprintf(stderr, "usage: mock_check psk|olivia|jtty|wspr|navtex|dsc|sstv|wefax\n");
         return 2;
     }
     const char *mode = argv[1];
@@ -206,6 +221,37 @@ int main(int argc, char **argv) {
         /* half a symbol before 1 s in, as the radio's worker */
         long   off = (long)((1.0 - 0.5 * WSPR_SYMBOL_SAMPLES / (double)WSPR_DEMOD_RATE) * WSPR_WORK_RATE);
         wspr_demod_decode_all(re + off, im + off, nb - off, 1500.0, 100.0, 10, wspr_cb, NULL, NULL);
+        fst4w_decode(re, im, nb, 1500.0, fst4w_cb, NULL, NULL);
+    } else if (!strcmp(mode, "sstv")) {
+        listen(14230000, 60);
+        x = resample(SSTV_SAMPLE_RATE, &n);
+        static uint8_t    rgb[SSTV_MAX_W * SSTV_MAX_H * 3];
+        sstv_info_t       info = {0};
+        sstv_vis_result_t vr;
+        /* the VIS header at 5 s: as the app, in a block of 2 s from the
+         * leader's start (there is no more to this check than the header
+         * and that the picture decodes; the generator compares it) */
+        bool found = false;
+        for (double t0 = 3.0; t0 < 6.0 && !found; t0 += 0.05)
+            found = sstv_vis_detect(x + (long)(t0 * SSTV_SAMPLE_RATE), 2 * SSTV_SAMPLE_RATE, &info, &vr);
+        if (found) {
+            int  rc  = sstv_decode_samples(x + 4 * SSTV_SAMPLE_RATE, n - 4 * SSTV_SAMPLE_RATE, info.mode, rgb, &info);
+            long lit = 0;
+            for (int i = 0; i < SSTV_ROBOT36_W * SSTV_ROBOT36_H * 3; i++) lit += rgb[i] > 128;
+            printf("SSTV %s %s|", info.name, rc >= 0 && lit > 10000 ? "PICTURE" : "NO PICTURE");
+        }
+    } else if (!strcmp(mode, "wefax")) {
+        listen(9108500, 120);
+        x = resample(WEFAX_SAMPLE_RATE, &n);
+        wefax_decoder_t *fx = wefax_decoder_create();
+        wefax_decoder_set_mode(fx, WEFAX_MODE_AUTO);
+        wefax_decoder_set_row_callback(fx, fax_cb, NULL);
+        bool stop = false;
+        for (int i = 0; i < n; i += 1200) {
+            wefax_decoder_process(fx, x + i, (unsigned)(n - i < 1200 ? n - i : 1200));
+            stop |= wefax_decoder_auto_stop_detected(fx);
+        }
+        printf("WEFAX %s %s|", fax_rows >= 156 ? "CHART" : "NO CHART", stop ? "STOP" : "NO STOP");
     } else if (!strcmp(mode, "navtex")) {
         listen(517000, 60);
         x = resample(12000, &n);

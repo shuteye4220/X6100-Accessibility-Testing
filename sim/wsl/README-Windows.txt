@@ -11,11 +11,12 @@ window and sound come through to Windows by themselves.
 On the air, repeating every minute: FT8 QSOs on 14.074, 7.074 and the other
 usual FT8 frequencies, FT4 on 14.080 and 7.0475, FT2 on 14.084 and 7.062,
 JS8 on 14.078, 7.078 and 3.578, PSK31 on 14.070 and 7.040, Olivia 32/1000
-on 14.071 and 7.071, JTTY on 14.090 and 21.090, WSPR every even minute on
-14.0956, 7.0386 and 10.1387, an RTTY CQ at 5 s past each minute (dial
-14.087 or 7.043, USB), a NAVTEX forecast on 518 and 4209.5 kHz, and a DSC test
-call on 8414.5 and 2187.5 kHz. Also CW stations, talkers, a beacon on
-14.100 and WWV.
+on 14.071 and 7.071, JTTY on 14.090 and 21.090, an RTTY CQ at 5 s past each
+minute (dial 14.087 or 7.043, USB), a NAVTEX forecast on 518 and 4209.5
+kHz, a DSC test call on 8414.5 and 2187.5 kHz, and an SSTV test card
+(Robot 36) on 14.230, 21.340 and 28.680 USB. Every two minutes: WSPR and
+FST4W on 14.0956, 7.0386 and 10.1387, and a WeFax test chart on 7880.0 and
+9110.0 kHz. Also CW stations, talkers, a beacon on 14.100 and WWV.
 
 Installing
 ----------
@@ -69,6 +70,8 @@ Hold Alt with these for the radio's controls:
   H: shows this list in the console.
 Holding a key holds the button, so long presses work. Keys without Alt are
 a USB keyboard plugged into the radio, with the firmware's screen reader
-keys (hold Caps Lock or Insert with S for status, F1 for help).
+keys (hold Caps Lock or Insert with S for status, F1 for help). On the main
+screen, the keyboard's F key lets you type a frequency in MHz (the SSTV app
+doesn't tune by itself: 14.230 for its pictures).
 
 More: SIMULATOR.md in the source repository.

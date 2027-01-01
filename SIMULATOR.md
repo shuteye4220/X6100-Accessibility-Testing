@@ -32,7 +32,8 @@ the PC. Only the radio's hardware is stood in for:
 
 ## What's on the air
 
-Digital traffic, each repeating every minute (WSPR every two):
+Digital traffic, each repeating every minute (WSPR, FST4W and WeFax every
+two):
 
 - **FT8** on 14.074, 7.074, 3.573, 10.136, 18.100, 21.074, 24.915 and
   28.074: six stations in three QSOs (CQs, reports, RR73s).
@@ -47,7 +48,8 @@ Digital traffic, each repeating every minute (WSPR every two):
 - **JTTY** on 14.090 and 21.090: a CQ on 1500 Hz, the answer on 1800, and
   a reply.
 - **WSPR** on 14.0956, 7.0386 and 10.1387: three stations every even
-  minute.
+  minute, and two **FST4W-120** stations between them (the WSPR app shows
+  both).
 - **RTTY** (45.45 baud, 170 Hz) once a minute, from 5 s past: a CQ from
   VE3SIM on 14.0878 (dial 14.087 USB, the RTTY app's default 800 Hz
   centre) and a contest CQ from K1SIM on 7.0438 (dial 7.043).
@@ -55,9 +57,19 @@ Digital traffic, each repeating every minute (WSPR every two):
   minute.
 - **DSC** on 8414.5 and 2187.5 kHz: a test call from a ship (316012345)
   to a coast station (003160001), safety category, once a minute.
+- **SSTV** on 14.230, 21.340 and 28.680 (USB): a Robot 36 test card from
+  VE3SIM (colour bars, the callsign, a grey scale), from 5 s past each
+  minute. The SSTV app doesn't tune: set the frequency yourself (on the
+  main screen, the keyboard's F key lets you type it in MHz), then Start
+  Auto RX.
+- **WeFax** (120 lines a minute, IOC 576) on 7880.0 kHz (DDK3 Hamburg in
+  the app's list) and 9110.0 kHz (NMF Boston): a short test chart every
+  even minute, with APT START, phasing and APT STOP as the stations send
+  them, so Auto RX starts, aligns and saves it by itself. A real chart
+  takes 10 minutes or more; this one is 78 rows.
 
 Also: CW stations calling CQ on 14.0255, 14.0312, 7.030, 3.540 and 21.025
-(the CW decoder reads them); talkers on 14.205 and 14.230 (USB), 7.150,
+(the CW decoder reads them); talkers on 14.205 and 14.250 (USB), 7.150,
 7.188 and 3.750 (LSB); a beacon carrier on 14.100; WWV on 5, 10 and 15 MHz
 (AM). Tuning off a station changes its pitch; the wrong sideband is silent.
 
@@ -67,13 +79,15 @@ Where the traffic comes from:
 - JS8: `sim/tools/js8_traffic_gen.cpp`; the firmware's own JS8 engine
   encodes it into `sim/arm/mock/js8_traffic.h`
   (`sim/tools/make-js8-traffic.sh`).
-- PSK31, Olivia, JTTY, WSPR, NAVTEX and DSC:
+- PSK31, Olivia, JTTY, WSPR, FST4W, NAVTEX, DSC, SSTV and WeFax:
   `sim/tools/digi_traffic_gen.c`. The firmware's own encoders make it
-  (and, for NAVTEX and DSC, which it only receives, the way its test
-  generators do); then the generator plays each transmission the way the
-  simulator does, with noise, into the firmware's own decoders, and writes
-  `sim/arm/mock/digi_traffic.h` only if every one decodes
-  (`sim/tools/make-digi-traffic.sh`).
+  (the SSTV picture's tones are taken from its SSTV encoder as it makes
+  them; NAVTEX and DSC, which it only receives, are made the way its test
+  generators do; WeFax as the stations send it); then the generator plays
+  each transmission the way the simulator does, with noise, into the
+  firmware's own decoders, and writes `sim/arm/mock/digi_traffic.h` only
+  if every one decodes (`sim/tools/make-digi-traffic.sh`; it needs
+  libliquid-dev, libpng-dev and libsndfile1-dev).
 - `sim/tools/check-mock-traffic.sh` then runs the simulated BASE itself,
   tuned as the apps tune it, and plays what its receiver hears into those
   decoders.
@@ -81,8 +95,7 @@ Where the traffic comes from:
 Run the two scripts again after changing the traffic, or when the
 firmware's encoders change.
 
-Not simulated: SSTV, WEFAX, SITOR-B (other than NAVTEX) and FST4W
-stations, Wi-Fi, Bluetooth, GPS, USB CAT and BASE firmware upgrades.
+Not simulated: SITOR-B stations other than NAVTEX, Wi-Fi, Bluetooth, GPS, USB CAT and BASE firmware upgrades.
 Programs the firmware starts itself (shell commands, Winlink's modems)
 don't run, so Winlink can't connect. Network CAT works with `--network`.
 

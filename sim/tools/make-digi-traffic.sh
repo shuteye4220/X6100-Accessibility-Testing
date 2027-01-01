@@ -2,7 +2,7 @@
 #
 # X6100 simulator: remakes sim/arm/mock/digi_traffic.h (see
 # digi_traffic_gen.c) with the encoders and decoders of the firmware
-# branch. Needs gcc.
+# branch. Needs gcc, libliquid-dev, libpng-dev and libsndfile1-dev.
 #
 #   sim/tools/make-digi-traffic.sh [FIRMWARE_REF]   (default origin/accessibility-additions)
 
@@ -42,11 +42,18 @@ H
 # psk_rx.c from beside the stand-ins: its "audio.h" and "dsp.h" are then theirs.
 cp "$S/psk_rx.c" "$S/psk_rx.h" "$S/psk_tx.h" "$WORK/stub/"
 
-SRCS=(olivia.c olivia_rx.c olivia_demod.c olivia_resamp.c wspr_encode.c
+# The SSTV encoder with its sin() as the generator's sstv_sin_capture():
+# the generator takes each sample's frequency from it.
+printf '#include <math.h>\ndouble sstv_sin_capture(double);\n#define sin sstv_sin_capture\n' >"$WORK/sstv_hook.h"
+gcc -std=gnu11 -O2 -w -include "$WORK/sstv_hook.h" -I"$S" -I"$S/sstv" -c "$S/sstv/encoder.c" -o "$WORK/sstv_encoder.o"
+
+SRCS=(sstv/decoder.c sstv/vis.c wefax/decoder.c fst4w_decode.c fst4w_ldpc.c wspr_demod.c wspr_fano.c
+      wsprd/wsprd_utils.c wsprd/nhash.c olivia.c olivia_rx.c olivia_demod.c olivia_resamp.c wspr_encode.c
       jtty/jtty_pack.c jtty/jtty_proto.c jtty/jtty_source.c jtty/jtty_rx.c jtty/jtty_demod.c jtty/jtty_fec.c
       navtex/sitorb.c navtex/decoder.c dsc/dsc_decoder.c)
 gcc -std=gnu11 -O2 -w -I"$WORK/stub" -I"$WORK" -I"$S" -I"$S/jtty" -I"$REPO/sim/arm/mock" \
-    -o "$WORK/gen" "$HERE/digi_traffic_gen.c" "$WORK/stub/psk_rx.c" "${SRCS[@]/#/$S/}" -lm -lpthread
+    -o "$WORK/gen" "$HERE/digi_traffic_gen.c" "$WORK/stub/psk_rx.c" "$WORK/sstv_encoder.o" \
+    "${SRCS[@]/#/$S/}" -lliquid -lpng -lsndfile -lm -lpthread
 "$WORK/gen" "$WORK/digi_traffic.h"
 mv "$WORK/digi_traffic.h" "$REPO/sim/arm/mock/digi_traffic.h"
 echo "Made sim/arm/mock/digi_traffic.h from $REF"
